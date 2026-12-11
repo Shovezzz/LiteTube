@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <PreferenceCategory android:title="Аккаунт">
+        <Preference
+            android:key="account"
+            android:title="Аккаунт" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="Видео">
+        <ListPreference
+            android:entries="@array/q_names"
+            android:entryValues="@array/q_values"
+            android:key="max_height"
+            android:summary="%s"
+            android:title="Максимальное качество" />
+        <ListPreference
+            android:defaultValue="avc"
+            android:entries="@array/codec_names"
+            android:entryValues="@array/codec_values"
+            android:key="codec"
+            android:title="Кодек" />
+        <CheckBoxPreference
+            android:defaultValue="true"
+            android:key="hide_shorts"
+            android:title="Скрывать Shorts" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="SponsorBlock">
+        <CheckBoxPreference
+            android:defaultValue="true"
+            android:key="sb_enabled"
+            android:summary="Автоматически перескакивать рекламные и прочие вставки"
+            android:title="Пропускать сегменты" />
+        <MultiSelectListPreference
+            android:defaultValue="@array/sb_default"
+            android:dependency="sb_enabled"
+            android:entries="@array/sb_names"
+            android:entryValues="@array/sb_values"
+            android:key="sb_cats"
+            android:title="Что пропускать" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="Прочее">
+        <CheckBoxPreference
+            android:defaultValue="true"
+            android:key="history"
+            android:summary="Просмотренные видео и позиция появятся в «Истории» на всех устройствах"
+            android:title="Отправлять просмотры в историю YouTube" />
+        <Preference
+            android:key="about"
+            android:selectable="false"
+            android:title="О программе" />
+    </PreferenceCategory>
+</PreferenceScreen>

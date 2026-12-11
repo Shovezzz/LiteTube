@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#FF101010"
+    android:orientation="horizontal">
+
+    <LinearLayout
+        android:id="@+id/menu"
+        android:layout_width="210dp"
+        android:layout_height="match_parent"
+        android:background="#FF080808"
+        android:orientation="vertical"
+        android:paddingLeft="14dp"
+        android:paddingRight="10dp"
+        android:paddingTop="16dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:paddingLeft="18dp"
+            android:text="@string/app_name"
+            android:textColor="#FFFFFFFF"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView android:id="@+id/m_home" style="@style/MenuItem" android:text="Главная" />
+        <TextView android:id="@+id/m_subs" style="@style/MenuItem" android:text="Подписки" />
+        <TextView android:id="@+id/m_search" style="@style/MenuItem" android:text="Поиск" />
+        <TextView android:id="@+id/m_history" style="@style/MenuItem" android:text="История" />
+        <TextView android:id="@+id/m_wl" style="@style/MenuItem" android:text="Смотреть позже" />
+        <TextView android:id="@+id/m_liked" style="@style/MenuItem" android:text="Понравившиеся" />
+        <TextView android:id="@+id/m_playlists" style="@style/MenuItem" android:text="Плейлисты" />
+        <TextView android:id="@+id/m_kids" style="@style/MenuItem" android:text="Детям" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+        <TextView android:id="@+id/m_account" style="@style/MenuItem" android:text="Войти" />
+        <TextView
+            android:id="@+id/m_settings"
+            style="@style/MenuItem"
+            android:layout_marginBottom="12dp"
+            android:text="Настройки" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:paddingLeft="18dp"
+        android:paddingRight="18dp"
+        android:paddingTop="18dp">
+
+        <TextView
+            android:id="@+id/header"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:paddingLeft="6dp"
+            android:singleLine="true"
+            android:textColor="#FFFFFFFF"
+            android:textSize="20sp" />
+
+        <EditText
+            android:id="@+id/search"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:background="@drawable/search_bg"
+            android:focusable="false"
+            android:focusableInTouchMode="false"
+            android:hint="Что найти? Нажмите OK для ввода"
+            android:imeOptions="actionSearch|flagNoExtractUi"
+            android:inputType="text"
+            android:padding="12dp"
+            android:singleLine="true"
+            android:textColor="#FFFFFFFF"
+            android:textColorHint="#FF787878"
+            android:textSize="18sp"
+            android:visibility="gone" />
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <GridView
+                android:id="@+id/grid"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:drawSelectorOnTop="true"
+                android:horizontalSpacing="10dp"
+                android:listSelector="@drawable/grid_selector"
+                android:numColumns="4"
+                android:paddingBottom="24dp"
+                android:scrollbars="none"
+                android:stretchMode="columnWidth"
+                android:verticalSpacing="10dp" />
+
+            <!-- Разделы (полки) — как на главной официального приложения: ряды с заголовками. -->
+            <lite.tube.ShelfList
+                android:id="@+id/shelves"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:descendantFocusability="afterDescendants"
+                android:divider="@null"
+                android:dividerHeight="0dp"
+                android:focusable="false"
+                android:listSelector="@android:color/transparent"
+                android:paddingBottom="24dp"
+                android:clipToPadding="false"
+                android:scrollbars="none"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/status"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:padding="40dp"
+                android:textColor="#FFA8A8A8"
+                android:textSize="18sp"
+                android:visibility="gone" />
+        </FrameLayout>
+    </LinearLayout>
+</LinearLayout>

@@ -1,0 +1,90 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Версии в одном месте: если YouTube что-то сломает, обычно достаточно
+// поднять версию NewPipeExtractor и пересобрать.
+def newpipeExtractor = 'v0.27.1'
+def media3 = '1.11.1'
+
+android {
+    namespace 'lite.tube'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'lite.tube'
+        // Android 8+: почти все Android TV; на старших API почти не нужны бэкпорты Java
+        minSdk 26
+        targetSdk 34
+        versionCode 12
+        versionName '2.1'
+    }
+
+    // Ключ подписи релизов не хранится в репозитории. Положите рядом с проектом
+    // keystore.properties (storeFile, storePassword, keyAlias, keyPassword) — им подпишутся
+    // release-сборки; без него release подписывается отладочным ключом Android SDK.
+    def ksFile = rootProject.file('keystore.properties')
+    def ks = new Properties()
+    if (ksFile.exists()) ksFile.withInputStream { ks.load(it) }
+
+    signingConfigs {
+        if (ks['storeFile']) {
+            main {
+                storeFile rootProject.file(ks['storeFile'])
+                storePassword ks['storePassword']
+                keyAlias ks['keyAlias']
+                keyPassword ks['keyPassword']
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig ks['storeFile'] ? signingConfigs.main : signingConfigs.debug
+        }
+        debug {
+            if (ks['storeFile']) signingConfig signingConfigs.main
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+        coreLibraryDesugaringEnabled true
+    }
+
+    packaging {
+        resources {
+            // Служебные файлы библиотек, которые приложению не нужны
+            excludes += ['META-INF/*.md', 'META-INF/LICENSE*', 'META-INF/NOTICE*',
+                         'META-INF/*.version', 'META-INF/versions/9/OSGI-INF/**',
+                         'META-INF/*.kotlin_module', 'DebugProbesKt.bin',
+                         'META-INF/jsoup/**', 'META-INF/services/javax.script.*',
+                         'META-INF/version-control-info.textproto',
+                         'google/protobuf/**', 'core/java_features_proto-descriptor-set.proto.bin',
+                         'kotlin/**',
+                         'org/mozilla/javascript/resources/Messages_*.properties']
+        }
+        // Код в APK без сжатия: Android исполняет его прямо из APK и не хранит на ТВ
+        // вторую, распакованную копию (APK крупнее, но на устройстве места меньше).
+        dex {
+            useLegacyPackaging false
+        }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+dependencies {
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs_nio:2.1.5'
+    implementation "com.github.TeamNewPipe:NewPipeExtractor:$newpipeExtractor"
+    implementation "androidx.media3:media3-exoplayer:$media3"
+    implementation "androidx.media3:media3-exoplayer-dash:$media3"
+    implementation "androidx.media3:media3-exoplayer-hls:$media3"
+}

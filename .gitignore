@@ -1,0 +1,17 @@
+# Gradle / Android Studio
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+captures/
+.cxx/
+
+# Ключ подписи и пароли к нему — только локально
+*.jks
+*.keystore
+keystore.properties
+
+# Собранные файлы прикладываются к релизам, а не к коду
+*.apk
+*.aab
