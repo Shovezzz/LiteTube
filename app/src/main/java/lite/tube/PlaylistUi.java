@@ -7,7 +7,6 @@ import android.view.KeyEvent;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
-import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -27,7 +26,7 @@ final class PlaylistUi {
                 msg = "Не получилось: " + e.getMessage();
             }
             String m = msg;
-            App.ui.post(() -> Toast.makeText(a, m, Toast.LENGTH_SHORT).show());
+            App.ui.post(() -> Note.show(a, m, false));
         });
     }
 
@@ -36,7 +35,7 @@ final class PlaylistUi {
      * внизу — «Новый плейлист…».
      */
     static void menu(Activity a, String videoId, String title) {
-        Toast.makeText(a, "Загружаю плейлисты…", Toast.LENGTH_SHORT).show();
+        Note.show(a, "Загружаю плейлисты…", false);
         App.bg.execute(() -> {
             List<Yt.PlaylistOption> opts = null;
             String err = null;
@@ -64,8 +63,7 @@ final class PlaylistUi {
             App.ui.post(() -> {
                 if (a.isFinishing()) return;
                 if (fo == null) {
-                    Toast.makeText(a, "Не удалось получить плейлисты: " + fe,
-                            Toast.LENGTH_LONG).show();
+                    Note.show(a, "Не удалось получить плейлисты: " + fe, true);
                     return;
                 }
                 String[] names = new String[fo.size() + 1];
@@ -126,7 +124,7 @@ final class PlaylistUi {
                 msg = "Не получилось: " + e.getMessage();
             }
             String m = msg;
-            App.ui.post(() -> Toast.makeText(a, m, Toast.LENGTH_SHORT).show());
+            App.ui.post(() -> Note.show(a, m, false));
         });
     }
 }

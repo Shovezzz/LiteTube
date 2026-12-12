@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Маленький знак перед названием в меню: красная плашка с треугольником «играть». -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="30dp"
+    android:height="21dp"
+    android:viewportWidth="30"
+    android:viewportHeight="21">
+    <path android:fillColor="#FFE53935" android:pathData="M5,0h20a5,5 0,0 1,5 5v11a5,5 0,0 1,-5 5h-20a5,5 0,0 1,-5 -5v-11a5,5 0,0 1,5 -5z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M12,5.5L20,10.5L12,15.5Z" />
+</vector>

@@ -5,6 +5,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.PixelFormat;
 import android.os.Bundle;
+import android.speech.RecognizerIntent;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -21,7 +24,6 @@ import android.widget.ListView;
 import android.util.SparseIntArray;
 import android.widget.ImageView;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import android.app.AlertDialog;
 import android.widget.ImageView.ScaleType;
@@ -37,9 +39,27 @@ public final class MainActivity extends Activity {
         Yt.Page load(String continuation) throws Exception;
     }
 
-    private static final int REQ_LOGIN = 1;
+    private static final int REQ_LOGIN = 1, REQ_VOICE = 2;
     /** Открыть канал (из плеера: «Канал автора»). */
     static final String EXTRA_CHANNEL = "channel_id", EXTRA_CHANNEL_NAME = "channel_name";
+    /** Открыть «Похожие видео» из плеера: значение — название видео, список — pendingRelated. */
+    static final String EXTRA_RELATED = "related";
+    static ArrayList<Yt.Item> pendingRelated;
+
+    /** Открытая страница канала (UC…) и подписаны ли на него (null — неизвестно). */
+    private String channelId;
+    private Boolean subscribed;
+    private String channelTitle;
+
+    private TextView clock;
+    private LinearLayout chips;
+    private View chipsScroll;
+    /** Номер запроса подсказок: ответы на устаревшие запросы отбрасываются. */
+    private int suggestGen;
+    /** Текст поиска меняет само приложение (чип, голос) — подсказки не нужны. */
+    private boolean quietText;
+    /** В сетке — результаты поиска (а не список другой вкладки). */
+    private boolean searchResults;
 
     private TextView header, status, mAccount, activeTab;
     private TextView[] tabs;
@@ -83,6 +103,9 @@ public final class MainActivity extends Activity {
         ArrayList<Yt.Item> items;
         java.util.HashMap<String, String> shelfNext;
         int pos;
+        String channelId, channelTitle;
+        Boolean subscribed;
+        boolean search;
     }
 
     private final ArrayDeque<Screen> back = new ArrayDeque<>();
@@ -109,6 +132,9 @@ public final class MainActivity extends Activity {
         status = findViewById(R.id.status);
         search = findViewById(R.id.search);
         grid = findViewById(R.id.grid);
+        clock = findViewById(R.id.clock);
+        chips = findViewById(R.id.chips);
+        chipsScroll = findViewById(R.id.chips_scroll);
         mAccount = findViewById(R.id.m_account);
         mAccount.setSingleLine(true); // там название канала — может быть длинным
         mAccount.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -177,6 +203,20 @@ public final class MainActivity extends Activity {
             runSearch(search.getText().toString().trim());
             return true;
         });
+        search.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+
+            @Override
+            public void afterTextChanged(Editable e) {
+                if (search.getVisibility() != View.VISIBLE || quietText) return;
+                App.ui.removeCallbacks(suggest);
+                App.ui.postDelayed(suggest, 300); // не на каждую букву
+            }
+        });
 
         lastEpoch = Auth.epoch();
         updateAccount();
@@ -190,19 +230,60 @@ public final class MainActivity extends Activity {
                     + "рекомендации и подписки.\nПоиск работает и без входа.");
             mAccount.requestFocus();
         }
+        // обновление с GitHub — чуть позже, когда главная уже загрузилась
+        App.ui.postDelayed(() -> {
+            if (!isFinishing() && !isDestroyed()) Updater.checkAuto(this);
+        }, 6000);
+        // система выгрузила главный экран, пока шёл плеер, — «Канал»/«Похожие» пришли сюда
+        handleIntent(getIntent());
     }
 
     @Override
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
         setIntent(i);
+        handleIntent(i);
+    }
+
+    /** Переходы из плеера: канал автора или «Похожие видео». */
+    private void handleIntent(Intent i) {
+        if (i == null) return;
         String ch = i.getStringExtra(EXTRA_CHANNEL);
         if (ch != null) openChannel(ch, i.getStringExtra(EXTRA_CHANNEL_NAME));
+        String rel = i.getStringExtra(EXTRA_RELATED);
+        ArrayList<Yt.Item> list = pendingRelated;
+        pendingRelated = null;
+        if (rel != null && list != null && !list.isEmpty()) {
+            push("Похожие: " + rel, c -> {
+                Yt.Page p = new Yt.Page();
+                p.items.addAll(list);
+                return p;
+            }, false);
+        }
+    }
+
+    /** Часы в заголовке: обновляются в начале каждой минуты, пока экран на виду. */
+    private final Runnable clockTick = new Runnable() {
+        @Override
+        public void run() {
+            clock.setText(android.text.format.DateFormat.getTimeFormat(MainActivity.this)
+                    .format(new java.util.Date()));
+            long now = System.currentTimeMillis();
+            App.ui.postDelayed(this, 60000 - now % 60000 + 50);
+        }
+    };
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        App.ui.removeCallbacks(clockTick);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        App.ui.removeCallbacks(clockTick);
+        clockTick.run();
         updateAccount();
         if (Auth.epoch() != lastEpoch) { // вошли, вышли или сменили аккаунт в настройках
             accountChanged();
@@ -251,8 +332,16 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_VOICE && res == RESULT_OK && data != null) {
+            ArrayList<String> r = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+            if (r != null && !r.isEmpty()) {
+                setSearchText(r.get(0));
+                runSearch(r.get(0).trim());
+            }
+            return;
+        }
         if (req == REQ_LOGIN && res == RESULT_OK) {
-            Toast.makeText(this, "Вход выполнен", Toast.LENGTH_SHORT).show();
+            Note.show(this, "Вход выполнен", false);
             accountChanged();
             accountMenu(true); // несколько каналов — сразу предложить выбрать
         }
@@ -293,7 +382,7 @@ public final class MainActivity extends Activity {
      * afterLogin — сразу после входа: показываем, только если у аккаунта больше одного канала.
      */
     private void accountMenu(boolean afterLogin) {
-        if (!afterLogin) Toast.makeText(this, "Загружаю каналы…", Toast.LENGTH_SHORT).show();
+        if (!afterLogin) Note.show(this, "Загружаю каналы…", false);
         int epoch = Auth.epoch();
         App.bg.execute(() -> {
             List<Yt.Channel> list = null;
@@ -329,13 +418,12 @@ public final class MainActivity extends Activity {
                         acts.add(() -> {
                             if (on) return;
                             Auth.setChannel(c.pageId, c.name, true);
-                            Toast.makeText(this, "Канал: " + c.name, Toast.LENGTH_SHORT).show();
+                            Note.show(this, "Канал: " + c.name, false);
                             accountChanged();
                         });
                     }
                 } else {
-                    Toast.makeText(this, "Не удалось получить каналы: " + fe,
-                            Toast.LENGTH_LONG).show();
+                    Note.show(this, "Не удалось получить каналы: " + fe, true);
                 }
                 if (!afterLogin) {
                     List<Auth.Saved> saved = Auth.saved();
@@ -347,7 +435,7 @@ public final class MainActivity extends Activity {
                         int fi = i;
                         acts.add(() -> {
                             Auth.switchTo(fi);
-                            Toast.makeText(this, "Аккаунт: " + who, Toast.LENGTH_SHORT).show();
+                            Note.show(this, "Аккаунт: " + who, false);
                             accountChanged();
                         });
                     }
@@ -356,12 +444,21 @@ public final class MainActivity extends Activity {
                             REQ_LOGIN));
                     names.add("Выйти из этого аккаунта");
                     acts.add(() -> {
-                        Auth.logout();
-                        Toast.makeText(this, Auth.loggedIn()
-                                ? "Вы вышли. Текущий аккаунт: " + (Auth.label() != null
-                                ? Auth.label() : "следующий") : "Вы вышли из аккаунта",
-                                Toast.LENGTH_SHORT).show();
-                        accountChanged();
+                        AlertDialog cd = new AlertDialog.Builder(this,
+                                android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                                .setTitle("Выйти из аккаунта?")
+                                .setMessage("Чтобы войти снова, понадобится новый код на yt.be/activate.")
+                                .setPositiveButton("Выйти", (x, w) -> {
+                                    Auth.logout();
+                                    Note.show(this, Auth.loggedIn()
+                                            ? "Вы вышли. Текущий аккаунт: " + (Auth.label() != null
+                                            ? Auth.label() : "следующий") : "Вы вышли из аккаунта", false);
+                                    accountChanged();
+                                })
+                                .setNegativeButton("Отмена", null)
+                                .show();
+                        android.widget.Button no = cd.getButton(AlertDialog.BUTTON_NEGATIVE);
+                        if (no != null) no.requestFocus();
                     });
                 }
                 String label = Auth.label();
@@ -414,11 +511,12 @@ public final class MainActivity extends Activity {
         setActive(tab);
         header.setText("Поиск");
         search.setVisibility(View.VISIBLE);
+        suggest.run();
         setSearchFocusable(true);
         search.requestFocus();
         search.setSelection(search.length());
         showKeyboard();
-        if (items.isEmpty() || source == null) {
+        if (!searchResults || items.isEmpty() || source == null) {
             clear();
             showStatus("Введите запрос и нажмите OK на клавиатуре");
         }
@@ -436,11 +534,86 @@ public final class MainActivity extends Activity {
 
     private void runSearch(String q) {
         if (q.isEmpty()) return;
+        App.addSearch(q);
+        App.ui.removeCallbacks(suggest);
+        suggestGen++; // запоздавшие подсказки уже не нужны
+        chipsScroll.setVisibility(View.GONE); // место — под результаты; вернутся при правке запроса
         InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
         if (imm != null) imm.hideSoftInputFromWindow(search.getWindowToken(), 0);
         show(tabs[2], "Поиск: " + q, c -> Yt.search(q, c));
         focusGridOnLoad = true;
         tabs[2].requestFocus(); // пока грузится — фокус на «Поиск», потом на результаты
+    }
+
+    // ---------------- подсказки поиска ----------------
+
+    /** Пустое поле — история и голосовой ввод; есть текст — подсказки YouTube. */
+    private final Runnable suggest = () -> {
+        final String q = search.getText().toString().trim();
+        final int g = ++suggestGen;
+        if (q.isEmpty()) {
+            showChips(App.searchHistory(), true);
+            return;
+        }
+        Suggest.EXEC.execute(() -> {
+            if (g != suggestGen) return; // пока ждали, ввели ещё буквы
+            List<String> list = Suggest.get(q);
+            App.ui.post(() -> {
+                if (g == suggestGen && search.getVisibility() == View.VISIBLE) showChips(list, false);
+            });
+        });
+    };
+
+    private void setSearchText(String q) {
+        quietText = true;
+        search.setText(q);
+        quietText = false;
+    }
+
+    private boolean voiceAvailable() {
+        return new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .resolveActivity(getPackageManager()) != null;
+    }
+
+    private void showChips(List<String> list, boolean history) {
+        chips.removeAllViews();
+        int left = tabs[2].getId();
+        if (history && voiceAvailable()) {
+            addChip("🎤  Голосом", v -> {
+                Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH)
+                        .putExtra(RecognizerIntent.EXTRA_PROMPT, "Что найти на YouTube?");
+                try {
+                    startActivityForResult(i, REQ_VOICE);
+                } catch (Exception e) {
+                    Note.show(this, "Голосовой ввод недоступен", false);
+                }
+            });
+        }
+        for (String q : list) {
+            if (chips.getChildCount() >= 14) break;
+            addChip((history ? "↺  " : "") + q, v -> {
+                setSearchText(q);
+                runSearch(q);
+            });
+        }
+        if (history && !list.isEmpty()) {
+            addChip("Очистить историю", v -> {
+                App.clearSearchHistory();
+                suggest.run();
+            });
+        }
+        if (chips.getChildCount() > 0) chips.getChildAt(0).setNextFocusLeftId(left);
+        chipsScroll.setVisibility(chips.getChildCount() > 0 ? View.VISIBLE : View.GONE);
+        chipsScroll.scrollTo(0, 0);
+    }
+
+    private void addChip(String text, View.OnClickListener click) {
+        TextView c = (TextView) LayoutInflater.from(this).inflate(R.layout.item_chip, chips, false);
+        c.setText(text);
+        c.setOnClickListener(click);
+        chips.addView(c);
     }
 
     private void open(int pos) {
@@ -497,7 +670,7 @@ public final class MainActivity extends Activity {
             App.ui.post(() -> {
                 if (isFinishing()) return;
                 if (found == null || !found.startsWith("UC")) {
-                    Toast.makeText(this, "Не удалось найти канал", Toast.LENGTH_SHORT).show();
+                    Note.show(this, "Не удалось найти канал", false);
                     return;
                 }
                 it.channelId = found;
@@ -506,9 +679,44 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void openChannel(String channelId, String name) {
+    private void openChannel(String cid, String name) {
+        if (cid == null) return;
+        String title = name == null || name.isEmpty() ? "Канал" : name;
+        push(title, c -> Yt.channel(cid, c), false);
+        channelId = cid; // после push: show() сбрасывает сведения о прежней странице
+        channelTitle = title;
+    }
+
+    /** Заголовок страницы канала: название и «✓ вы подписаны». */
+    private void updateChannelHeader() {
         if (channelId == null) return;
-        push(name == null || name.isEmpty() ? "Канал" : name, c -> Yt.browse(channelId, c), false);
+        header.setText(channelTitle + (Boolean.TRUE.equals(subscribed) ? "   ✓ вы подписаны" : ""));
+    }
+
+    /** Подписаться на канал или отписаться (из меню карточки). */
+    private void setSubscribed(String cid, String name, boolean on) {
+        App.bg.execute(() -> {
+            String err = null;
+            try {
+                Yt.subscribe(cid, on);
+            } catch (Exception e) {
+                err = e.getMessage();
+            }
+            String fe = err;
+            App.ui.post(() -> {
+                if (isFinishing()) return;
+                if (fe != null) {
+                    Note.show(this, "Не удалось: " + fe, true);
+                    return;
+                }
+                Note.show(this, (on ? "Вы подписались на " : "Вы отписались от ")
+                        + (name == null ? "канал" : "«" + name + "»"), false);
+                if (cid.equals(channelId)) {
+                    subscribed = on;
+                    updateChannelHeader();
+                }
+            });
+        });
     }
 
     /** Открыть канал/плейлист поверх текущего списка; «Назад» вернёт к нему на то же место. */
@@ -523,15 +731,25 @@ public final class MainActivity extends Activity {
         cur.items = new ArrayList<>(items);
         cur.shelfNext = new java.util.HashMap<>(shelfNext);
         cur.pos = Math.max(0, currentPos());
+        cur.channelId = channelId;
+        cur.channelTitle = channelTitle;
+        cur.subscribed = subscribed;
+        cur.search = search.getVisibility() == View.VISIBLE;
         if (back.size() >= 5) back.removeLast(); // глубже не нужно, а память дороже
         back.push(cur);
         show(activeTab, title, s);
+        // канал, плейлист, похожие — без поля поиска со старым запросом; «Назад» его вернёт
+        search.setVisibility(View.GONE);
+        chipsScroll.setVisibility(View.GONE);
+        searchResults = false;
         queueMode = queue;
         focusGridOnLoad = true;
     }
 
     private void restore(Screen s) {
         show(s.tab, s.title, null);
+        if (s.search) search.setVisibility(View.VISIBLE);
+        searchResults = s.search;
         focusGridOnLoad = false;
         source = s.source;
         next = s.next;
@@ -541,6 +759,10 @@ public final class MainActivity extends Activity {
         }
         rows = s.rows;
         if (s.shelfNext != null) shelfNext.putAll(s.shelfNext);
+        channelId = s.channelId;
+        channelTitle = s.channelTitle;
+        subscribed = s.subscribed;
+        updateChannelHeader();
         rebuildShelves();
         applyMode();
         adapter.notifyDataSetChanged();
@@ -654,6 +876,20 @@ public final class MainActivity extends Activity {
                 acts.add(() -> PlaylistUi.menu(this, it.id, it.title));
             }
         }
+        // подписка: на карточке канала или на странице открытого канала
+        String subCid = it.type == Yt.CHANNEL ? it.id : channelId;
+        String subName = it.type == Yt.CHANNEL ? it.title : channelTitle;
+        if (Auth.loggedIn() && subCid != null && subCid.startsWith("UC")) {
+            Boolean known = it.type == Yt.CHANNEL && !subCid.equals(channelId) ? null : subscribed;
+            if (!Boolean.TRUE.equals(known)) {
+                names.add("Подписаться на «" + subName + "»");
+                acts.add(() -> setSubscribed(subCid, subName, true));
+            }
+            if (!Boolean.FALSE.equals(known)) {
+                names.add("Отписаться от «" + subName + "»");
+                acts.add(() -> setSubscribed(subCid, subName, false));
+            }
+        }
         if (names.isEmpty()) return;
         cardDialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle(it.title)
@@ -673,8 +909,12 @@ public final class MainActivity extends Activity {
 
     private void show(TextView tab, String title, Source s) {
         setActive(tab);
+        searchResults = tab == tabs[2];
         header.setText(title);
-        if (tab != tabs[2]) search.setVisibility(View.GONE);
+        if (tab != tabs[2]) {
+            search.setVisibility(View.GONE);
+            chipsScroll.setVisibility(View.GONE);
+        }
         clear();
         source = s;
         loadMore();
@@ -692,6 +932,9 @@ public final class MainActivity extends Activity {
         rows = false;
         focusedPos = -1;
         rowScroll.clear();
+        channelId = null;
+        channelTitle = null;
+        subscribed = null;
         shelfNext.clear();
         shelfLoading.clear();
         rebuildShelves();
@@ -727,7 +970,7 @@ public final class MainActivity extends Activity {
                     String msg = "Ошибка загрузки: " + (fe.getMessage() == null
                             ? fe.getClass().getSimpleName() : fe.getMessage());
                     if (items.isEmpty()) showStatus(msg + "\n\nПроверьте интернет и попробуйте ещё раз.");
-                    else Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+                    else Note.show(this, msg, false);
                     return;
                 }
                 int added = 0;
@@ -743,6 +986,11 @@ public final class MainActivity extends Activity {
                     }
                 }
                 next = p.next;
+                if (channelId != null && p.subscribed != null) {
+                    subscribed = p.subscribed;
+                    if (p.title != null && !p.title.isEmpty()) channelTitle = p.title;
+                    updateChannelHeader();
+                }
                 if (rows) {
                     for (java.util.Map.Entry<String, String> e : p.shelfNext.entrySet()) {
                         if (!shelfNext.containsKey(e.getKey())) shelfNext.put(e.getKey(), e.getValue());
@@ -833,6 +1081,7 @@ public final class MainActivity extends Activity {
         RatioImageView thumb;
         TextView title, meta, dur;
         int pos = -1;
+        boolean live;
     }
 
     private Holder newCard(View v) {
@@ -859,10 +1108,22 @@ public final class MainActivity extends Activity {
                 : it.type == Yt.SHORT ? "Shorts" : it.type == Yt.CHANNEL ? "Канал" : it.dur;
         h.dur.setText(d);
         h.dur.setVisibility(d == null || d.isEmpty() ? View.GONE : View.VISIBLE);
+        boolean live = isLive(d);
+        if (live != h.live) {
+            h.live = live;
+            h.dur.setBackgroundResource(live ? R.drawable.badge_live : R.drawable.badge_bg);
+        }
         // аватар канала квадратный — целиком, а не обрезанным
         h.thumb.setScaleType(it.type == Yt.CHANNEL ? ScaleType.FIT_CENTER : ScaleType.CENTER_CROP);
         h.thumb.setProgress(Resume.progress(it));
         Thumbs.load(h.thumb, thumb ? it.thumb : null);
+    }
+
+    /** Плашка «В ЭФИРЕ» / «LIVE» — красная, как на YouTube. */
+    private static boolean isLive(String badge) {
+        if (badge == null || badge.isEmpty()) return false;
+        String u = badge.toUpperCase(java.util.Locale.ROOT);
+        return u.contains("ЭФИР") || u.contains("LIVE");
     }
 
     /**

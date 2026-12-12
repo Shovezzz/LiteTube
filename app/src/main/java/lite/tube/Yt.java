@@ -37,6 +37,9 @@ final class Yt {
         final ArrayList<Item> items = new ArrayList<>();
         String next, message;
         String vTok, hTok;
+        /** Только у страницы канала: подписаны ли (null — неизвестно) и название канала. */
+        Boolean subscribed;
+        String title;
         /** Продолжение каждой полки (заголовок → токен): ещё карточки в этот же ряд. */
         final Map<String, String> shelfNext = new java.util.HashMap<>();
 
@@ -233,6 +236,34 @@ final class Yt {
         if (r.optString("playlistId", "").isEmpty()) {
             throw new IOException("YouTube не создал плейлист");
         }
+    }
+
+    // ---------------- оценки и подписки ----------------
+
+    static final int LIKE = 1, DISLIKE = -1, NO_RATING = 0;
+
+    /** Оценить видео: «нравится», «не нравится» или убрать оценку. */
+    static void rate(String videoId, int rating) throws Exception {
+        String ep = rating == LIKE ? "like/like" : rating == DISLIKE ? "like/dislike" : "like/removelike";
+        call(ep, Json.obj("target", Json.obj("videoId", videoId)));
+    }
+
+    /** Подписаться на канал (UC…) или отписаться. */
+    static void subscribe(String channelId, boolean on) throws Exception {
+        call(on ? "subscription/subscribe" : "subscription/unsubscribe",
+                Json.obj("channelIds", new JSONArray().put(channelId)));
+    }
+
+    /** Страница канала: как browse, плюс отметка «вы подписаны» из кнопки подписки. */
+    static Page channel(String channelId, String continuation) throws Exception {
+        if (continuation != null) return browse(null, continuation);
+        JSONObject r = call("browse", Json.obj("browseId", channelId));
+        Page p = parse(r);
+        JSONObject sb = Json.find(r, "subscribeButtonRenderer");
+        if (sb != null && sb.has("subscribed")) p.subscribed = sb.optBoolean("subscribed");
+        JSONObject meta = Json.find(r, "channelMetadataRenderer");
+        if (meta != null) p.title = meta.optString("title", null);
+        return p;
     }
 
     /** visitorData из ответов YouTube — настоящий клиент отправляет её обратно. */
@@ -649,6 +680,61 @@ final class Yt {
         }
         it.watched = watched(x.opt("thumbnailOverlays"));
         return it;
+    }
+
+    private static final java.util.regex.Pattern VIDEO_ID =
+            java.util.regex.Pattern.compile("[?&]v=([\\w-]{11})");
+
+    /** Карточка из похожего видео NewPipe (список «Похожие видео» в плеере). */
+    static Item fromStream(org.schabi.newpipe.extractor.stream.StreamInfoItem s) {
+        String url = s.getUrl();
+        java.util.regex.Matcher vm = url == null ? null : VIDEO_ID.matcher(url);
+        if (vm == null || !vm.find()) return null;
+        Item it = new Item();
+        it.id = vm.group(1);
+        it.type = s.isShortFormContent() ? SHORT : VIDEO;
+        it.title = s.getName() == null ? "" : s.getName();
+        it.channel = s.getUploaderName();
+        String up = s.getUploaderUrl();
+        int c = up == null ? -1 : up.indexOf("/channel/");
+        if (c >= 0) it.channelId = up.substring(c + 9).split("[/?]")[0];
+        StringBuilder meta = new StringBuilder();
+        addMeta(meta, it.channel);
+        if (s.getViewCount() >= 0) addMeta(meta, views(s.getViewCount()));
+        addMeta(meta, s.getTextualUploadDate());
+        it.meta = meta.toString();
+        long d = s.getDuration();
+        it.dur = d > 0 ? (d >= 3600 ? String.format(java.util.Locale.ROOT, "%d:%02d:%02d",
+                d / 3600, d / 60 % 60, d % 60) : String.format(java.util.Locale.ROOT, "%d:%02d",
+                d / 60, d % 60)) : "";
+        it.thumb = "https://i.ytimg.com/vi/" + it.id + "/mqdefault.jpg";
+        return it;
+    }
+
+    /** «1,2 млн просмотров», «345 тыс. просмотров», «17 просмотров». */
+    static String views(long n) {
+        return count(n, "просмотр", "просмотра", "просмотров");
+    }
+
+    /** Число с сокращением и словом в нужной форме: «1,2 млн подписчиков», «3 лайка». */
+    static String count(long n, String one, String few, String many) {
+        if (n >= 1_000_000_000L) return short1(n / 1e9) + " млрд " + many;
+        if (n >= 1_000_000L) return short1(n / 1e6) + " млн " + many;
+        if (n >= 10_000L) return (n / 1000) + " тыс. " + many;
+        return n + " " + plural(n, one, few, many);
+    }
+
+    private static String short1(double x) {
+        return (x >= 10 ? String.valueOf(Math.round(x))
+                : String.format(java.util.Locale.ROOT, "%.1f", x)).replace(".0", "").replace('.', ',');
+    }
+
+    /** Русское множественное число: 1 просмотр, 2 просмотра, 5 просмотров. */
+    static String plural(long n, String one, String few, String many) {
+        long m10 = n % 10, m100 = n % 100;
+        if (m10 == 1 && m100 != 11) return one;
+        if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+        return many;
     }
 
     /** Длительность «1:02:03» / «12:34» в секундах; 0 — не разобрать (эфир, Shorts…). */

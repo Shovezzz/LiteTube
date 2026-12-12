@@ -79,4 +79,58 @@ public final class App extends Application {
     public static boolean hideShorts() { return prefs.getBoolean("hide_shorts", true); }
 
     public static boolean sendHistory() { return prefs.getBoolean("history", true); }
+
+    /** Субтитры: ключ дорожки из {@link Subs.Track#key()} («ru», «>ru»…), "" — выключены. */
+    public static String subsLang() { return prefs.getString("subs_lang", ""); }
+
+    static void setSubsLang(String key) { prefs.edit().putString("subs_lang", key).apply(); }
+
+    /** Размер субтитров, sp. */
+    public static int subsSize() {
+        try {
+            return Integer.parseInt(prefs.getString("subs_size", "24"));
+        } catch (NumberFormatException e) {
+            return 24;
+        }
+    }
+
+    /** Когда плейлист кончился — играть похожее видео (как автовоспроизведение YouTube). */
+    public static boolean autoplay() { return prefs.getBoolean("autoplay", false); }
+
+    /** Переключать частоту экрана под частоту кадров видео (24/25/30/50/60 Гц). */
+    public static boolean afr() { return prefs.getBoolean("afr", false); }
+
+    /** Проверять обновления на GitHub (не чаще раза в 12 часов). */
+    public static boolean checkUpdates() { return prefs.getBoolean("check_updates", true); }
+
+    /** Запоминать скорость воспроизведения для следующих видео. */
+    public static float speed() {
+        return prefs.getBoolean("keep_speed", false) ? prefs.getFloat("speed", 1f) : 1f;
+    }
+
+    static void setSpeed(float s) { prefs.edit().putFloat("speed", s).apply(); }
+
+    // ---- история поиска ----
+    private static final int SEARCH_MAX = 20;
+
+    /** Последние запросы, новые первыми. */
+    static java.util.List<String> searchHistory() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        try {
+            org.json.JSONArray a = new org.json.JSONArray(prefs.getString("search_history", "[]"));
+            for (int i = 0; i < a.length(); i++) out.add(a.optString(i));
+        } catch (org.json.JSONException ignored) {
+        }
+        return out;
+    }
+
+    static void addSearch(String q) {
+        java.util.List<String> h = searchHistory();
+        for (int i = h.size() - 1; i >= 0; i--) if (h.get(i).equalsIgnoreCase(q)) h.remove(i);
+        h.add(0, q);
+        while (h.size() > SEARCH_MAX) h.remove(h.size() - 1);
+        prefs.edit().putString("search_history", new org.json.JSONArray(h).toString()).apply();
+    }
+
+    static void clearSearchHistory() { prefs.edit().remove("search_history").apply(); }
 }

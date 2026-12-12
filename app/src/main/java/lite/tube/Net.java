@@ -66,9 +66,19 @@ final class Net {
 
     private static Resp once(String method, String url, Map<String, String> headers, byte[] body)
             throws IOException {
+        return once(method, url, headers, body, 15000, 30000);
+    }
+
+    /** Один быстрый GET без повторов — для необязательного (подсказки поиска). */
+    static Resp quick(String url, int timeoutMs) throws IOException {
+        return once("GET", url, null, null, timeoutMs, timeoutMs);
+    }
+
+    private static Resp once(String method, String url, Map<String, String> headers, byte[] body,
+                             int connectMs, int readMs) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-        c.setConnectTimeout(15000);
-        c.setReadTimeout(30000);
+        c.setConnectTimeout(connectMs);
+        c.setReadTimeout(readMs);
         c.setRequestMethod(method);
         c.setRequestProperty("User-Agent", UA_WEB);
         if (headers != null) {

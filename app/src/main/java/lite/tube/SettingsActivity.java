@@ -5,7 +5,6 @@ import android.os.Bundle;
 import android.preference.MultiSelectListPreference;
 import android.preference.Preference;
 import android.preference.PreferenceActivity;
-import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -22,11 +21,7 @@ public final class SettingsActivity extends PreferenceActivity {
 
         findPreference("account").setOnPreferenceClickListener(p -> {
             if (Auth.loggedIn()) {
-                Auth.logout(); // если добавлены другие аккаунты — текущим станет следующий
-                Toast.makeText(this, Auth.loggedIn() ? "Вы вышли. Текущий аккаунт: "
-                        + (Auth.label() != null ? Auth.label() : "следующий")
-                        : "Вы вышли из аккаунта", Toast.LENGTH_SHORT).show();
-                updateAccount();
+                confirmLogout();
             } else {
                 startActivity(new Intent(this, LoginActivity.class));
             }
@@ -65,6 +60,22 @@ public final class SettingsActivity extends PreferenceActivity {
         });
         cats.setSummary(catsSummary(SponsorBlock.categories()));
 
+        findPreference("clear_search").setOnPreferenceClickListener(p -> {
+            App.clearSearchHistory();
+            Note.show(this, "История поиска очищена", false);
+            return true;
+        });
+        findPreference("update_now").setOnPreferenceClickListener(p -> {
+            Updater.check(this, true);
+            return true;
+        });
+        Preference subsLang = findPreference("subs_lang");
+        subsLang.setOnPreferenceClickListener(p -> {
+            subsLangDialog();
+            return true;
+        });
+        updateSubsLang();
+
         String ver = "?";
         try {
             ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
@@ -93,6 +104,53 @@ public final class SettingsActivity extends PreferenceActivity {
             p.setTitle("Войти в аккаунт");
             p.setSummary("По коду на yt.be/activate — пароль на ТВ вводить не нужно");
         }
+    }
+
+    /**
+     * Выход — только после подтверждения: пункт стоит первым, и случайное OK пультом
+     * иначе стирает вход (вернуть его можно лишь новым кодом на yt.be/activate).
+     */
+    private void confirmLogout() {
+        String who = Auth.label();
+        android.app.AlertDialog d = new android.app.AlertDialog.Builder(this)
+                .setTitle("Выйти из аккаунта?")
+                .setMessage((who != null ? who + "\n\n" : "")
+                        + "Чтобы войти снова, понадобится новый код на yt.be/activate.")
+                .setPositiveButton("Выйти", (x, w) -> {
+                    Auth.logout(); // если добавлены другие аккаунты — текущим станет следующий
+                    Note.show(this, Auth.loggedIn() ? "Вы вышли. Текущий аккаунт: "
+                            + (Auth.label() != null ? Auth.label() : "следующий")
+                            : "Вы вышли из аккаунта", false);
+                    updateAccount();
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+        android.widget.Button no = d.getButton(android.content.DialogInterface.BUTTON_NEGATIVE);
+        if (no != null) no.requestFocus();
+    }
+
+    /** Язык субтитров: выключены, язык интерфейса или английский. */
+    private void subsLangDialog() {
+        String ui = App.lang();
+        String uiName = Subs.langName(ui);
+        final String[] keys = {"", ui, "en"};
+        final String[] names = {"Выключены", uiName + " (если есть у видео)", Subs.langName("en")};
+        String cur = App.subsLang();
+        if (cur.startsWith(">")) cur = cur.substring(1);
+        int checked = java.util.Arrays.asList(keys).indexOf(cur);
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Субтитры по умолчанию")
+                .setSingleChoiceItems(names, checked, (d, w) -> {
+                    d.dismiss();
+                    App.setSubsLang(keys[w]);
+                    updateSubsLang();
+                }).show();
+    }
+
+    private void updateSubsLang() {
+        String k = App.subsLang();
+        findPreference("subs_lang").setSummary(k.isEmpty() ? "Выключены (включаются в плеере: ▼ → Субтитры)"
+                : Subs.langName(k.startsWith(">") ? k.substring(1) : k));
     }
 
     private static String codecSummary(String key) {

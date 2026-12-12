@@ -16,8 +16,8 @@ android {
         // Android 8+: почти все Android TV; на старших API почти не нужны бэкпорты Java
         minSdk 26
         targetSdk 34
-        versionCode 12
-        versionName '2.1'
+        versionCode 15
+        versionName '2.2'
     }
 
     // Ключ подписи релизов не хранится в репозитории. Положите рядом с проектом

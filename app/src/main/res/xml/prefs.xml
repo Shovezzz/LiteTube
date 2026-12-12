@@ -24,6 +24,34 @@
             android:defaultValue="true"
             android:key="hide_shorts"
             android:title="Скрывать Shorts" />
+        <CheckBoxPreference
+            android:defaultValue="false"
+            android:key="autoplay"
+            android:summary="Когда видео или плейлист закончились, включать похожее видео"
+            android:title="Автовоспроизведение" />
+        <CheckBoxPreference
+            android:defaultValue="false"
+            android:key="keep_speed"
+            android:summary="Скорость, выбранная в плеере, сохраняется для следующих видео"
+            android:title="Запоминать скорость" />
+        <CheckBoxPreference
+            android:defaultValue="false"
+            android:key="afr"
+            android:summary="Экран переключается на 24, 25, 50 или 60 Гц под частоту кадров видео: движение плавнее. Переключение занимает 1–2 секунды, поддерживают его не все ТВ"
+            android:title="Подстраивать частоту экрана" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="Субтитры">
+        <ListPreference
+            android:defaultValue="24"
+            android:entries="@array/subs_size_names"
+            android:entryValues="@array/subs_size_values"
+            android:key="subs_size"
+            android:summary="%s"
+            android:title="Размер текста" />
+        <Preference
+            android:key="subs_lang"
+            android:title="Язык по умолчанию" />
     </PreferenceCategory>
 
     <PreferenceCategory android:title="SponsorBlock">
@@ -42,11 +70,22 @@
     </PreferenceCategory>
 
     <PreferenceCategory android:title="Прочее">
+        <Preference
+            android:key="clear_search"
+            android:title="Очистить историю поиска" />
         <CheckBoxPreference
             android:defaultValue="true"
             android:key="history"
             android:summary="Просмотренные видео и позиция появятся в «Истории» на всех устройствах"
             android:title="Отправлять просмотры в историю YouTube" />
+        <CheckBoxPreference
+            android:defaultValue="true"
+            android:key="check_updates"
+            android:summary="Раз в 12 часов спрашивать GitHub, нет ли новой версии"
+            android:title="Проверять обновления" />
+        <Preference
+            android:key="update_now"
+            android:title="Проверить обновления сейчас" />
         <Preference
             android:key="about"
             android:selectable="false"

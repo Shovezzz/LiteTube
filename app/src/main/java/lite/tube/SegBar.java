@@ -24,6 +24,14 @@ public final class SegBar extends View {
         invalidate();
     }
 
+    /** Начала глав (мс): на полосе — узкие разрывы, как на YouTube. */
+    private long[] chapters = new long[0];
+
+    void setChapters(long[] starts) {
+        chapters = starts == null ? new long[0] : starts;
+        invalidate();
+    }
+
     void setProgress(long pos, long buf, long dur) {
         this.pos = pos;
         this.buf = buf;
@@ -44,6 +52,14 @@ public final class SegBar extends View {
         for (SponsorBlock.Segment s : segs) {
             paint.setColor(s.color);
             c.drawRect(x(s.start, w), 0, Math.max(x(s.end, w), x(s.start, w) + 2), h, paint);
+        }
+        if (chapters.length > 1) {
+            paint.setColor(0xFF000000);
+            for (long t : chapters) {
+                if (t <= 0) continue;
+                float cx = x(t, w);
+                c.drawRect(cx - 1.5f, 0, cx + 1.5f, h, paint);
+            }
         }
         paint.setColor(0xFFFFFFFF);
         float px = x(pos, w);

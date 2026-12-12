@@ -6,14 +6,18 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
+import android.text.Html;
+import android.view.Display;
 import android.view.KeyEvent;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
+import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackParameters;
@@ -29,11 +33,16 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer;
 import androidx.media3.exoplayer.source.MediaSource;
 
+import org.schabi.newpipe.extractor.InfoItem;
+import org.schabi.newpipe.extractor.stream.Description;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
+import org.schabi.newpipe.extractor.stream.StreamInfoItem;
+import org.schabi.newpipe.extractor.stream.StreamSegment;
 import org.schabi.newpipe.extractor.stream.VideoStream;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -54,6 +63,31 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     private View osd, spinner;
     private TextView title, time, info, toast, error;
     private SegBar bar;
+    private TextView subView, meta, clock;
+    private java.text.DateFormat timeFmt;
+
+    /** Субтитры: дорожки этого видео, выбранная и уже разобранная. */
+    private List<Subs.Track> subTracks = Collections.emptyList();
+    private Subs.Track subTrack;
+    private Subs subs;
+    private String shownSub;
+    /** Главы: начало (мс) и название. */
+    private long[] chapterAt = new long[0];
+    private String[] chapterName = new String[0];
+    /** Похожие видео — для меню и автовоспроизведения. */
+    private final ArrayList<Yt.Item> related = new ArrayList<>();
+    /** Видео, уже сыгранные подряд: автовоспроизведение не пойдёт по кругу. */
+    private ArrayList<String> played;
+    private static final String EXTRA_PLAYED = "played";
+    /**
+     * Таймер сна — общий для цепочки видео (плейлист, автовоспроизведение): момент остановки
+     * по elapsedRealtime (0 — нет) или «после этого видео». Выход из плеера его сбрасывает.
+     */
+    private static long sleepAt;
+    private static boolean sleepAfterThis, sleepWarned;
+    private boolean chaining;
+    /** Режим экрана, выбранный под частоту кадров: следующее видео цепочки берёт его сразу. */
+    private static int afrMode;
 
     private static final String TAG = "LiteTube";
 
@@ -97,7 +131,10 @@ public final class PlayerActivity extends Activity implements Player.Listener {
                 sponsor(pos);
                 if (tracking != null) tracking.progress(pos, false);
                 nearEnd(pos);
+                checkSleep();
+                if (player == null) return; // таймер сна закрыл плеер
             }
+            if (subs != null || shownSub != null) showSub(pos);
             if (osd.getVisibility() == View.VISIBLE) updateOsd();
             App.ui.postDelayed(this, 250);
         }
@@ -117,6 +154,11 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         toast = findViewById(R.id.toast);
         error = findViewById(R.id.error);
         bar = findViewById(R.id.bar);
+        subView = findViewById(R.id.subs);
+        subView.setTextSize(App.subsSize());
+        meta = findViewById(R.id.meta);
+        clock = findViewById(R.id.clock);
+        timeFmt = android.text.format.DateFormat.getTimeFormat(this);
 
         id = getIntent().getStringExtra(EXTRA_ID);
         kidsFirst = getIntent().getBooleanExtra(EXTRA_KIDS, false);
@@ -128,6 +170,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         if (queueTitles == null || queue == null || queueTitles.size() != queue.size()) {
             queueTitles = null;
         }
+        played = getIntent().getStringArrayListExtra(EXTRA_PLAYED);
+        if (played == null) played = new ArrayList<>();
         if (getIntent().getBooleanExtra(EXTRA_AUTO, false) && t != null && !t.isEmpty()) {
             toast("▶ " + t, 4000);
         }
@@ -157,6 +201,14 @@ public final class PlayerActivity extends Activity implements Player.Listener {
                 .build();
         player.setVideoSurfaceView((SurfaceView) findViewById(R.id.surface));
         player.addListener(this);
+        // автопереход к следующему видео — экран остаётся в той же частоте, без пересинхронизации
+        if (App.afr() && afrMode != 0 && getIntent().getBooleanExtra(EXTRA_AUTO, false)) {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.preferredDisplayModeId = afrMode;
+            getWindow().setAttributes(lp);
+        }
+        float sp0 = App.speed();
+        if (sp0 != 1f) player.setPlaybackParameters(new PlaybackParameters(sp0));
 
         resumedAt = Resume.get(id);
         loadInfo(false, resumedAt);
@@ -224,6 +276,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
                 } else {
                     title.setText(fi.getName());
                 }
+                onInfo();
                 play(pos);
             });
         });
@@ -301,9 +354,16 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         if (state == Player.STATE_ENDED) {
             Resume.put(id, 0, 0);
             if (tracking != null) tracking.progress(player.getDuration(), true);
+            boolean stop = sleepAfterThis; // таймер сна «после этого видео»
+            sleepAfterThis = false;
             // не изнутри обработчика плеера: playNext его освобождает
             App.ui.post(() -> {
-                if (!released && !playNext()) finish();
+                if (released) return;
+                if (stop) {
+                    finish();
+                } else if (!playNext()) {
+                    finish();
+                }
             });
         }
     }
@@ -344,6 +404,11 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         }
         i.putExtra(EXTRA_AUTO, true);
         i.putExtra(EXTRA_KIDS, getIntent().getBooleanExtra(EXTRA_KIDS, false));
+        ArrayList<String> pl = new ArrayList<>(played);
+        pl.add(id);
+        while (pl.size() > 50) pl.remove(0);
+        i.putStringArrayListExtra(EXTRA_PLAYED, pl);
+        chaining = true; // таймер сна продолжает считать в следующем видео
         release(); // декодер и буфер — освободить до того, как следующий плеер их займёт
         startActivity(i);
         overridePendingTransition(0, 0);
@@ -489,8 +554,24 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         long pos = player.getCurrentPosition(), dur = player.getDuration();
         if (dur == C.TIME_UNSET) dur = 0;
         bar.setProgress(pos, player.getBufferedPosition(), dur);
-        time.setText(fmt(pos) + (dur > 0 ? " / " + fmt(dur) : "")
-                + (player.getPlayWhenReady() ? "" : "   ❚❚ пауза"));
+        StringBuilder t = new StringBuilder(fmt(pos));
+        boolean live = choice != null && choice.live;
+        if (dur > 0 && !live) {
+            t.append(" / ").append(fmt(dur));
+            // сколько осталось и во сколько закончится — с учётом скорости
+            float sp = player.getPlaybackParameters().speed;
+            long left = (long) ((dur - pos) / (sp > 0 ? sp : 1f));
+            t.append("    −").append(fmt(dur - pos)).append(" · до ")
+                    .append(timeFmt.format(new Date(System.currentTimeMillis() + left)));
+        } else if (live) {
+            t.append("   ● эфир");
+        }
+        if (!player.getPlayWhenReady()) t.append("    ❚❚ пауза");
+        int ch = chapterIndex(pos);
+        if (ch >= 0) t.append("    ").append(chapterName[ch]);
+        time.setText(t);
+        String now = timeFmt.format(new Date());
+        if (!now.contentEquals(clock.getText())) clock.setText(now);
     }
 
     private void updateInfo() {
@@ -500,6 +581,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         float sp = player.getPlaybackParameters().speed;
         if (sp != 1f) sb.append(" • ").append(speedName(sp));
         if (!segs.isEmpty()) sb.append(" • SponsorBlock: ").append(segs.size());
+        if (subTrack != null) sb.append(" • СС");
+        if (player.getRepeatMode() == Player.REPEAT_MODE_ONE) sb.append(" • ↻");
+        if (sleepAt > 0 || sleepAfterThis) sb.append(" • ☾");
         info.setText(sb.toString());
     }
 
@@ -588,6 +672,15 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         acts.add(this::qualityMenu);
         names.add("Скорость: " + speedName(player.getPlaybackParameters().speed));
         acts.add(this::speedMenu);
+        if (!subTracks.isEmpty()) {
+            names.add("Субтитры: " + (subTrack == null ? "выкл" : subTrack.label()));
+            acts.add(this::subsMenu);
+        }
+        if (chapterAt.length > 1) {
+            int ch = chapterIndex(player.getCurrentPosition());
+            names.add("Главы (" + chapterAt.length + ")" + (ch >= 0 ? ": " + chapterName[ch] : ""));
+            acts.add(this::chaptersMenu);
+        }
         if (!choice.live && player.getCurrentPosition() > 5000) {
             names.add("Смотреть с начала");
             acts.add(() -> {
@@ -596,17 +689,38 @@ public final class PlayerActivity extends Activity implements Player.Listener {
                 showOsd(true);
             });
         }
+        if (queue != null && !queue.isEmpty()) {
+            names.add("Следующее: " + nextTitle() + "   (⏭)");
+            acts.add(this::playNext);
+        }
+        if (!related.isEmpty()) {
+            names.add("Похожие видео (" + related.size() + ")");
+            acts.add(this::openRelated);
+        }
         if (Auth.loggedIn()) {
+            names.add("Оценить: нравится / не нравится");
+            acts.add(this::rateMenu);
             names.add("Добавить в плейлист…");
             acts.add(() -> PlaylistUi.menu(this, id, title.getText().toString()));
         }
         String author = si != null ? si.getUploaderName() : null;
         names.add(author != null && !author.isEmpty() ? "Канал: " + author : "Канал автора");
         acts.add(this::openChannel);
-        if (queue != null && !queue.isEmpty()) {
-            names.add("Следующее: " + nextTitle() + "   (⏭)");
-            acts.add(this::playNext);
+        if (si != null) {
+            names.add("Описание");
+            acts.add(this::describe);
         }
+        boolean rep = player.getRepeatMode() == Player.REPEAT_MODE_ONE;
+        names.add("Повтор видео: " + (rep ? "вкл" : "выкл"));
+        acts.add(() -> {
+            if (player == null) return;
+            boolean on = player.getRepeatMode() != Player.REPEAT_MODE_ONE;
+            player.setRepeatMode(on ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF);
+            toast(on ? "Видео будет повторяться" : "Повтор выключен", 2000);
+            updateInfo();
+        });
+        names.add("Таймер сна: " + sleepState());
+        acts.add(this::sleepMenu);
         dialog().setItems(names.toArray(new String[0]), (d, w) -> acts.get(w).run()).show();
     }
 
@@ -722,8 +836,348 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             d.dismiss();
             if (player == null) return;
             player.setPlaybackParameters(new PlaybackParameters(SPEEDS[w]));
+            App.setSpeed(SPEEDS[w]); // пригодится, если в настройках включено «запоминать скорость»
             updateInfo();
         }).show();
+    }
+
+    // ---------------- сведения о видео: подпись, главы, субтитры, похожие ----------------
+
+    private void onInfo() {
+        if (si == null) return;
+        StringBuilder m = new StringBuilder();
+        addPart(m, si.getUploaderName());
+        if (si.getViewCount() >= 0) addPart(m, Yt.views(si.getViewCount()));
+        addPart(m, uploadDate());
+        meta.setText(m);
+        meta.setVisibility(m.length() > 0 ? View.VISIBLE : View.GONE);
+
+        List<StreamSegment> segsList = si.getStreamSegments();
+        if (segsList != null && segsList.size() > 1) {
+            int n = segsList.size();
+            chapterAt = new long[n];
+            chapterName = new String[n];
+            for (int i = 0; i < n; i++) {
+                chapterAt[i] = segsList.get(i).getStartTimeSeconds() * 1000L;
+                String t = segsList.get(i).getTitle();
+                chapterName[i] = t == null ? "Глава " + (i + 1) : t;
+            }
+            bar.setChapters(chapterAt);
+        }
+
+        try {
+            subTracks = Subs.tracks(si.getSubtitles());
+        } catch (Exception e) {
+            subTracks = Collections.emptyList();
+        }
+        if (subTrack == null) {
+            Subs.Track t = Subs.pick(subTracks, App.subsLang());
+            if (t != null) loadSubs(t, false);
+        }
+
+        related.clear();
+        try {
+            for (InfoItem ii : si.getRelatedItems()) {
+                if (!(ii instanceof StreamInfoItem)) continue;
+                Yt.Item it = Yt.fromStream((StreamInfoItem) ii);
+                if (it != null && !it.id.equals(id)
+                        && !(it.type == Yt.SHORT && App.hideShorts())) related.add(it);
+            }
+        } catch (Exception ignored) {
+        }
+        // Плейлист кончился (или его не было) — дальше похожее, как в YouTube
+        if ((queue == null || queue.isEmpty()) && App.autoplay()) {
+            for (Yt.Item it : related) {
+                if (it.type != Yt.VIDEO || played.contains(it.id)) continue;
+                queue = new ArrayList<>();
+                queue.add(it.id);
+                queueTitles = new ArrayList<>();
+                queueTitles.add(it.title);
+                break;
+            }
+        }
+        updateInfo();
+    }
+
+    private static void addPart(StringBuilder sb, String s) {
+        if (s == null || s.trim().isEmpty()) return;
+        if (sb.length() > 0) sb.append("  •  ");
+        sb.append(s.trim());
+    }
+
+    /** «3 мая 2024» — дата публикации, если известна. */
+    private String uploadDate() {
+        try {
+            if (si.getUploadDate() != null) {
+                return si.getUploadDate().offsetDateTime().toLocalDate().format(
+                        java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy",
+                                Locale.forLanguageTag(App.lang())));
+            }
+        } catch (Exception ignored) {
+        }
+        String t = si.getTextualUploadDate();
+        return t != null && t.length() >= 10 && t.charAt(4) == '-' ? t.substring(0, 10) : t;
+    }
+
+    // ---------------- субтитры ----------------
+
+    private void subsMenu() {
+        List<String> names = new ArrayList<>();
+        names.add("Выключены");
+        int checked = subTrack == null ? 0 : -1;
+        for (Subs.Track t : subTracks) {
+            if (t == subTrack) checked = names.size();
+            names.add(t.label());
+        }
+        dialog().setTitle("Субтитры").setSingleChoiceItems(names.toArray(new String[0]), checked,
+                (d, w) -> {
+                    d.dismiss();
+                    if (w == 0) {
+                        subTrack = null;
+                        subs = null;
+                        App.setSubsLang("");
+                        showSub(0);
+                        updateInfo();
+                    } else {
+                        loadSubs(subTracks.get(w - 1), true);
+                    }
+                }).show();
+    }
+
+    /** Скачать дорожку в фоне; remember — запомнить язык для следующих видео. */
+    private void loadSubs(Subs.Track t, boolean remember) {
+        subTrack = t;
+        subs = null;
+        if (remember) App.setSubsLang(t.key());
+        updateInfo();
+        final String vid = id;
+        App.bg.execute(() -> {
+            Subs s = null;
+            String err = null;
+            try {
+                s = Subs.load(t);
+            } catch (Exception e) {
+                err = message(e);
+            }
+            final Subs fs = s;
+            final String fe = err;
+            App.ui.post(() -> {
+                if (released || !vid.equals(id) || subTrack != t) return;
+                if (fs == null) {
+                    subTrack = null;
+                    updateInfo();
+                    if (remember) toast("Субтитры недоступны: " + fe, 3500);
+                    return;
+                }
+                subs = fs;
+                if (remember) toast("Субтитры: " + t.label(), 2000);
+                if (player != null) showSub(player.getCurrentPosition());
+            });
+        });
+    }
+
+    private void showSub(long pos) {
+        String s = subs == null ? null : subs.at(pos);
+        if (!java.util.Objects.equals(s, shownSub)) {
+            shownSub = s;
+            if (s == null) {
+                subView.setVisibility(View.GONE);
+            } else {
+                subView.setText(s);
+                subView.setVisibility(View.VISIBLE);
+            }
+        }
+        // полоса прогресса на экране — субтитры над ней
+        float ty = osd.getVisibility() == View.VISIBLE
+                ? Math.min(0, -(osd.getHeight() - dp(102))) : 0;
+        if (subView.getTranslationY() != ty) subView.setTranslationY(ty);
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    // ---------------- главы ----------------
+
+    private int chapterIndex(long pos) {
+        int k = -1;
+        for (int i = 0; i < chapterAt.length; i++) if (chapterAt[i] <= pos) k = i;
+        return k;
+    }
+
+    private void chaptersMenu() {
+        String[] names = new String[chapterAt.length];
+        for (int i = 0; i < names.length; i++) names[i] = fmt(chapterAt[i]) + "   " + chapterName[i];
+        int cur = player == null ? -1 : chapterIndex(player.getCurrentPosition());
+        dialog().setTitle("Главы").setSingleChoiceItems(names, cur, (d, w) -> {
+            d.dismiss();
+            if (player == null) return;
+            player.seekTo(chapterAt[w]);
+            showOsd(true);
+        }).show();
+    }
+
+    // ---------------- оценка, описание, похожие ----------------
+
+    private void rateMenu() {
+        final String[] names = {"Нравится", "Не нравится", "Убрать оценку"};
+        final int[] rating = {Yt.LIKE, Yt.DISLIKE, Yt.NO_RATING};
+        final String[] done = {"Добавлено в «Понравившиеся»", "Оценка «не нравится» учтена",
+                "Оценка убрана"};
+        dialog().setTitle("Оценка видео").setItems(names, (d, w) -> {
+            final String vid = id;
+            App.bg.execute(() -> {
+                String err = null;
+                try {
+                    Yt.rate(vid, rating[w]);
+                } catch (Exception e) {
+                    err = message(e);
+                }
+                final String fe = err;
+                App.ui.post(() -> {
+                    if (!released) toast(fe == null ? done[w] : "Не удалось: " + fe, 2500);
+                });
+            });
+        }).show();
+    }
+
+    /** Название, канал, просмотры, лайки, дата и описание — текст листается ▲▼. */
+    private void describe() {
+        if (si == null) return;
+        StringBuilder head = new StringBuilder();
+        addPart(head, si.getUploaderName());
+        if (si.getUploaderSubscriberCount() > 0) {
+            addPart(head, Yt.count(si.getUploaderSubscriberCount(),
+                    "подписчик", "подписчика", "подписчиков"));
+        }
+        StringBuilder stats = new StringBuilder();
+        if (si.getViewCount() >= 0) addPart(stats, Yt.views(si.getViewCount()));
+        if (si.getLikeCount() >= 0) {
+            addPart(stats, Yt.count(si.getLikeCount(), "лайк", "лайка", "лайков"));
+        }
+        addPart(stats, uploadDate());
+        CharSequence body = "";
+        Description desc = si.getDescription();
+        if (desc != null && desc.content() != null) {
+            String c = desc.content();
+            if (c.length() > 8000) c = c.substring(0, 8000) + "…";
+            body = desc.type() == Description.Type.HTML
+                    ? Html.fromHtml(c, Html.FROM_HTML_MODE_LEGACY) : c;
+        }
+        android.text.SpannableStringBuilder text = new android.text.SpannableStringBuilder();
+        text.append(head).append('\n').append(stats);
+        if (body.length() > 0) text.append("\n\n").append(body);
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(0xFFE0E0E0);
+        tv.setTextSize(16);
+        tv.setLineSpacing(0, 1.15f);
+        int pad = dp(20);
+        tv.setPadding(pad, dp(8), pad, pad);
+        ScrollView sv = new ScrollView(this);
+        sv.setFocusable(true); // ▲▼ листают текст
+        sv.addView(tv);
+        dialog().setTitle(title.getText()).setView(sv).setPositiveButton("Закрыть", null).show();
+    }
+
+    /** Список похожих видео в главном экране; плеер закрывается («Назад» — к списку). */
+    private void openRelated() {
+        MainActivity.pendingRelated = new ArrayList<>(related);
+        startActivity(new Intent(this, MainActivity.class)
+                .putExtra(MainActivity.EXTRA_RELATED, title.getText().toString())
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        finish();
+    }
+
+    // ---------------- таймер сна ----------------
+
+    private String sleepState() {
+        if (sleepAfterThis) return "после этого видео";
+        if (sleepAt <= 0) return "выкл";
+        long min = Math.max(1, (sleepAt - SystemClock.elapsedRealtime() + 59999) / 60000);
+        return "через " + min + " мин";
+    }
+
+    private void sleepMenu() {
+        final String[] names = {"Выключен", "Через 15 минут", "Через 30 минут", "Через 45 минут",
+                "Через 1 час", "Через 1,5 часа", "Через 2 часа", "После этого видео"};
+        final int[] minutes = {0, 15, 30, 45, 60, 90, 120, -1};
+        dialog().setTitle("Таймер сна: " + sleepState()).setItems(names, (d, w) -> {
+            sleepAt = minutes[w] > 0 ? SystemClock.elapsedRealtime() + minutes[w] * 60000L : 0;
+            sleepAfterThis = minutes[w] < 0;
+            sleepWarned = false;
+            // с повтором видео никогда не кончится
+            if (sleepAfterThis && player != null) player.setRepeatMode(Player.REPEAT_MODE_OFF);
+            toast(w == 0 ? "Таймер сна выключен" : minutes[w] < 0
+                    ? "Остановлю после этого видео"
+                    : "Остановлю " + names[w].toLowerCase(Locale.ROOT), 2500);
+            updateInfo();
+        }).show();
+    }
+
+    private void checkSleep() {
+        if (sleepAt <= 0) return;
+        long left = sleepAt - SystemClock.elapsedRealtime();
+        if (left <= 60000 && !sleepWarned) {
+            sleepWarned = true;
+            toast("Таймер сна: остановка через минуту", 5000);
+        }
+        if (left <= 0) {
+            sleepAt = 0;
+            player.pause();
+            release(); // позиция сохранится, экран сможет погаснуть
+            finish();
+        }
+    }
+
+    // ---------------- частота экрана ----------------
+
+    @Override
+    public void onRenderedFirstFrame() {
+        if (!App.afr() || player == null) return;
+        Format f = player.getVideoFormat();
+        if (f != null && f.frameRate > 0) matchFrameRate(f.frameRate);
+    }
+
+    /**
+     * Частота экрана, кратная частоте кадров (24 → 24 Гц, 25 → 50 Гц): без неё кадры
+     * показываются неравномерно и движение «дёргается». Только среди режимов с тем же
+     * разрешением; если текущий режим уже подходит — ничего не меняем.
+     */
+    private void matchFrameRate(float fps) {
+        try {
+            Display d = getWindowManager().getDefaultDisplay();
+            Display.Mode cur = d.getMode();
+            if (fits(cur.getRefreshRate(), fps) > 0) return;
+            Display.Mode best = null;
+            int bestK = Integer.MAX_VALUE;
+            for (Display.Mode m : d.getSupportedModes()) {
+                if (m.getPhysicalWidth() != cur.getPhysicalWidth()
+                        || m.getPhysicalHeight() != cur.getPhysicalHeight()) continue;
+                int k = fits(m.getRefreshRate(), fps);
+                if (k > 0 && k < bestK) {
+                    best = m;
+                    bestK = k;
+                }
+            }
+            if (best == null) return;
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            if (lp.preferredDisplayModeId == best.getModeId()) return;
+            lp.preferredDisplayModeId = best.getModeId();
+            getWindow().setAttributes(lp);
+            afrMode = best.getModeId();
+            toast("Частота экрана: " + String.format(Locale.ROOT, "%.3f", best.getRefreshRate())
+                    .replaceAll("\\.?0+$", "").replace('.', ',') + " Гц", 2500);
+        } catch (Exception e) {
+            Log.i(TAG, "AFR: " + message(e));
+        }
+    }
+
+    /** Во сколько раз частота экрана rate больше fps (1–3), или 0 — не кратна. */
+    private static int fits(float rate, float fps) {
+        int k = Math.round(rate / fps);
+        if (k < 1 || k > 3) return 0;
+        return Math.abs(rate - k * fps) <= k * fps * 0.002f + 0.01f ? k : 0;
     }
 
     // ---------------- жизненный цикл ----------------
@@ -751,6 +1205,10 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     private void release() {
         if (released || player == null) return;
         released = true;
+        if (!chaining) { // вышли из плеера сами — таймер сна больше не нужен
+            sleepAt = 0;
+            sleepAfterThis = false;
+        }
         App.ui.removeCallbacks(tick);
         App.ui.removeCallbacks(hideOsd);
         App.ui.removeCallbacks(hideToast);

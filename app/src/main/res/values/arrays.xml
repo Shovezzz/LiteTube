@@ -56,4 +56,16 @@
         <item>interaction</item>
         <item>music_offtopic</item>
     </string-array>
+    <string-array name="subs_size_names">
+        <item>Мелкий</item>
+        <item>Обычный</item>
+        <item>Крупный</item>
+        <item>Очень крупный</item>
+    </string-array>
+    <string-array name="subs_size_values">
+        <item>20</item>
+        <item>24</item>
+        <item>30</item>
+        <item>36</item>
+    </string-array>
 </resources>
