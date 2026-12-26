@@ -15,6 +15,7 @@ import android.view.WindowManager;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import androidx.annotation.OptIn;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
@@ -23,7 +24,9 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
 import androidx.media3.common.VideoSize;
+import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.DefaultLoadControl;
+import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.RenderersFactory;
@@ -48,6 +51,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
+@OptIn(markerClass = UnstableApi.class)
 public final class PlayerActivity extends Activity implements Player.Listener {
     static final String EXTRA_ID = "id", EXTRA_TITLE = "title";
     /** Следующие видео плейлиста (id и названия) — для автовоспроизведения. */
@@ -102,10 +106,16 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     private int itag;
     /** Кодеки, которые на этом ТВ не смогли декодироваться, — больше их не берём. */
     private final Set<String> broken = new HashSet<>();
-    private boolean useHls, triedHls, released;
+    private boolean useHls, triedHls, triedAlternative, useAac, released;
     /** Автоповторы после ошибки: сколько раз подряд перезапускали поток, обновляли ли ссылки. */
     private int retries;
     private boolean refreshed, loadingInfo;
+    private Runnable retryInfo;
+    private final Runnable resetRetries = () -> {
+        retries = 0;
+        refreshed = false;
+        triedHls = useHls;
+    };
     private final Runnable retry = () -> {
         if (player != null && !released) player.prepare(); // тот же поток с той же позиции
     };
@@ -143,7 +153,6 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setContentView(R.layout.activity_player);
         frame = findViewById(R.id.frame);
         osd = findViewById(R.id.osd);
@@ -176,11 +185,11 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             toast("▶ " + t, 4000);
         }
 
-        // Небольшие буферы: слабым ТВ не хватает оперативной памяти. 30 с хватает,
-        // чтобы пережить обрыв соединения, а 20 МБ — потолок даже для 1080p.
+        // Пополняем запас раньше, чтобы успеть сменить сервер до остановки картинки.
+        // Целевой размер прежний: на слабых ТВ мало оперативной памяти.
         DefaultLoadControl lc = new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15000, 30000, 1500, 3000)
-                .setTargetBufferBytes(20 * 1024 * 1024)
+                .setBufferDurationsMs(Streams.MIN_BUFFER_MS, 55000, 1500, 3000)
+                .setTargetBufferBytes(Streams.BUFFER_BYTES)
                 .setPrioritizeTimeOverSizeThresholds(false)
                 .build();
         // Только видео и звук: субтитров, картинок и метаданных в приложении нет, а их
@@ -229,8 +238,15 @@ public final class PlayerActivity extends Activity implements Player.Listener {
 
     /** Получить ссылки на потоки (fresh — мимо кэша) и запустить с позиции pos. */
     private void loadInfo(boolean fresh, long pos) {
-        if (loadingInfo) return;
+        loadInfo(fresh, pos, true);
+    }
+
+    private void loadInfo(boolean fresh, long pos, boolean allowRetry) {
+        if (loadingInfo || released) return;
+        cancelInfoRetry();
         loadingInfo = true;
+        long start = SystemClock.elapsedRealtime();
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         error.setVisibility(View.GONE);
         spinner.setVisibility(View.VISIBLE);
         final String vid = id;
@@ -265,6 +281,12 @@ public final class PlayerActivity extends Activity implements Player.Listener {
                 loadingInfo = false;
                 if (released) return;
                 if (fe != null) {
+                    if (allowRetry && Streams.retryInfo(fe, SystemClock.elapsedRealtime() - start)) {
+                        toast("Сбой сети — повторяю загрузку видео…", 2500);
+                        retryInfo = () -> loadInfo(true, pos, false);
+                        App.ui.postDelayed(retryInfo, 2000);
+                        return;
+                    }
                     fail("Не удалось получить видео:\n" + message(fe));
                     return;
                 }
@@ -282,11 +304,19 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         });
     }
 
+    private void cancelInfoRetry() {
+        if (retryInfo != null) App.ui.removeCallbacks(retryInfo);
+        retryInfo = null;
+    }
+
     private void play(long positionMs) {
         if ((si == null && kids == null) || released) return;
+        cancelInfoRetry();
+        App.ui.removeCallbacks(retry);
         error.setVisibility(View.GONE);
         try {
             choice = si != null ? Streams.choose(si, maxHeight, App.codec(), itag, broken) : kids;
+            if (useAac && choice.aac != null) choice.audio = choice.aac;
             MediaSource src;
             if (useHls && !choice.hls.isEmpty()) {
                 player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
@@ -295,7 +325,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
                         .build());
                 src = Streams.hls(choice.hls);
             } else {
-                src = Streams.build(choice, si != null ? si.getDuration() : choice.durationSec);
+                src = Streams.build(choice, si != null ? si.getDuration() : choice.durationSec, id);
             }
             spinner.setVisibility(View.VISIBLE);
             player.setMediaSource(src, choice.live ? C.TIME_UNSET : positionMs);
@@ -314,6 +344,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
 
     private void fail(String msg) {
         if (released) return;
+        // После последнего повтора разрешаем штатный таймер сна телевизора.
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         spinner.setVisibility(View.GONE);
         error.setText(msg + "\n\nOK — попробовать ещё раз   •   Назад — к списку"
                 + (queue != null && !queue.isEmpty() ? "   •   ⏭ — следующее видео" : ""));
@@ -328,6 +360,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         refreshed = true;
         triedHls = false;
         useHls = false;
+        if (triedAlternative) itag = 0;
+        triedAlternative = false;
         loadInfo(true, pos);
     }
 
@@ -343,9 +377,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     @Override
     public void onPlaybackStateChanged(int state) {
         spinner.setVisibility(state == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
-        if (state == Player.STATE_READY) { // заиграло — счётчики повторов с нуля
-            retries = 0;
-            refreshed = false;
+        if (state == Player.STATE_READY) {
             if (resumedAt > 0 && !resumeHinted) {
                 resumeHinted = true;
                 toast("Продолжаем с " + fmt(resumedAt) + "   ▼ — смотреть с начала", 4500);
@@ -418,6 +450,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
 
     @Override
     public void onIsPlayingChanged(boolean isPlaying) {
+        // Краткий выход из буферизации между обрывами не должен обнулять все повторы.
+        App.ui.removeCallbacks(resetRetries);
+        if (isPlaying) App.ui.postDelayed(resetRetries, 15_000);
         if (!isPlaying && player.getPlaybackState() == Player.STATE_READY) showOsd(false);
         else if (isPlaying) scheduleHideOsd();
     }
@@ -429,43 +464,61 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         }
     }
 
-    /**
-     * Ошибка — не сдаёмся сразу:
-     * 1) сбой сети — до 2 раз перезапускаем поток с той же позиции (недоступный сервер
-     *    к этому времени уже заменён запасным — см. HostFailover);
-     * 2) берём свежие ссылки (ссылка устарела или сервер YouTube не отвечает);
-     * 3) пробуем HLS — YouTube сам собирает поток;
-     * и только потом показываем ошибку (OK — попробовать ещё раз).
-     */
+    /** Пробуем восстановить отдельную дорожку, соединение или ссылки с текущей позиции. */
     @Override
     public void onPlayerError(PlaybackException e) {
+        if (released) return;
         long pos = player.getCurrentPosition();
         int code = e.errorCode;
         boolean network = code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
                 || code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
                 || code == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
                 || code == PlaybackException.ERROR_CODE_TIMEOUT;
-        // декодер ТВ не справился с VP9/AV1 — дальше в этом видео и до выхода только другие кодеки
         boolean decoder = code >= PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
                 && code <= PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED;
+        // Если все узлы недоступны с самого начала, нужны другие ссылки. При потере
+        // сети во время просмотра сначала пробуем продолжить с уже известными адресами.
+        HostFailover.AllHostsFailed allDown = null;
+        boolean rejected = false;
+        for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+            if (HostFailover.linkRejected(cause)) rejected = true;
+            if (cause instanceof HostFailover.AllHostsFailed) {
+                allDown = (HostFailover.AllHostsFailed) cause;
+                break;
+            }
+        }
+        boolean disconnected = code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED;
+        boolean reconnect = disconnected && allDown != null && !refreshed
+                && (allDown.hadMedia || retries > 0);
+        if (network && retries < 2 && (allDown == null || reconnect)) {
+            retries++;
+            toast("Сбой сети — повтор " + retries + " из 2…", 2500);
+            spinner.setVisibility(View.VISIBLE);
+            App.ui.removeCallbacks(retry);
+            App.ui.postDelayed(retry, 1000L * retries);
+            return;
+        }
+        Format format = e instanceof ExoPlaybackException ? ((ExoPlaybackException) e).rendererFormat : null;
+        boolean audioDecoder = decoder && format != null && MimeTypes.isAudio(format.sampleMimeType);
+        if (!reconnect && tryOtherTrack(pos, allDown, audioDecoder)) return;
+        // Декодер ТВ не справился с VP9/AV1 — до выхода из этого видео берём другие кодеки.
         String failed = !useHls && choice != null && choice.video != null
                 ? Streams.codecKey(choice.video.getCodec()) : Streams.AVC;
-        if (decoder && !Streams.AVC.equals(failed)) {
+        if (decoder && !audioDecoder && !Streams.AVC.equals(failed)) {
             broken.add(failed);
             itag = 0;
             toast(Streams.codecName(failed) + " не воспроизводится — переключаюсь на H.264", 3000);
             play(pos);
             return;
         }
-        // Не ответил ни один сервер из ссылки — повторять ту же ссылку бессмысленно,
-        // сразу берём свежие ссылки: YouTube может выдать другой, доступный узел.
-        boolean allDown = network && HostFailover.allDownRecently();
-        if (network && !allDown && retries < 2) {
-            retries++;
-            toast("Сбой сети — повтор " + retries + " из 2…", 2500);
-            spinner.setVisibility(View.VISIBLE);
-            App.ui.removeCallbacks(retry);
-            App.ui.postDelayed(retry, 1000L * retries);
+        // Если DASH уже запросил свежую ссылку, второй раз делать это перед HLS незачем.
+        if (!useHls && !triedHls && choice != null && !choice.hls.isEmpty()
+                && (refreshed || (rejected && choice.video != null))) {
+            triedHls = true;
+            useHls = true;
+            retries = 0;
+            toast("Переключаюсь на HLS…", 2500);
+            play(pos);
             return;
         }
         if (!refreshed) {
@@ -475,21 +528,36 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             loadInfo(true, pos);
             return;
         }
-        if (!triedHls && choice != null && !choice.hls.isEmpty()) {
-            triedHls = true;
-            useHls = true;
-            retries = 0;
-            toast("Переключаюсь на HLS…", 2500);
-            play(pos);
-            return;
-        }
-        if (allDown) {
-            fail("Видеосервер YouTube не отвечает — соединение обрывается ещё до загрузки.\n"
-                    + "Обычно это сеть или провайдер; другие видео могут идти с других серверов.\n"
+        if (allDown != null) {
+            fail("Не удалось подключиться к видеосерверам YouTube.\n"
                     + message(e));
             return;
         }
         fail("Ошибка воспроизведения:\n" + e.getErrorCodeName() + "\n" + message(e));
+    }
+
+    /** Меняем только проблемную дорожку и только для этого видео, без записи в настройки. */
+    private boolean tryOtherTrack(long pos, HostFailover.AllHostsFailed failure, boolean audioDecoder) {
+        if (choice == null || choice.video == null) return false;
+        // Если с этих узлов не пришло вообще ничего, другой кодек на том же
+        // сервере вряд ли поможет. Сначала запросим новые ссылки.
+        if (failure != null && !failure.recentlyWorked && !failure.hadMedia && !refreshed) return false;
+        if (!useHls && !useAac && choice.aac != null
+                && (audioDecoder || (failure != null && failure.isTrack(choice.audio.getItag())))) {
+            useAac = true;
+            toast("Пробую другую звуковую дорожку…", 2500);
+        } else {
+            if (failure == null || triedAlternative
+                    || (!useHls && !failure.isTrack(choice.video.getItag()))) return false;
+            VideoStream other = Streams.alternative(choice, useHls);
+            if (other == null) return false;
+            triedAlternative = true;
+            itag = other.getItag();
+            useHls = false;
+            toast("Сбой загрузки — пробую " + Streams.label(other), 3000);
+        }
+        play(pos);
+        return true;
     }
 
     // ---------------- SponsorBlock ----------------
@@ -806,6 +874,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
                     d.dismiss();
                     if (player == null) return;
                     long pos = player.getCurrentPosition();
+                    triedAlternative = false;
                     if (w < vs.size()) {
                         VideoStream v = vs.get(w);
                         itag = v.getItag();
@@ -1212,7 +1281,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         App.ui.removeCallbacks(tick);
         App.ui.removeCallbacks(hideOsd);
         App.ui.removeCallbacks(hideToast);
+        cancelInfoRetry();
         App.ui.removeCallbacks(retry);
+        App.ui.removeCallbacks(resetRetries);
         long pos = player.getCurrentPosition(), dur = player.getDuration();
         if ((si != null || kids != null) && !(choice != null && choice.live)
                 && player.getPlaybackState() != Player.STATE_ENDED) {

@@ -4,13 +4,15 @@ import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.net.Uri;
 import android.os.Build;
+import android.os.SystemClock;
 
+import androidx.annotation.OptIn;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.DefaultHttpDataSource;
-import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.datasource.ResolvingDataSource;
 import androidx.media3.exoplayer.dash.DashMediaSource;
 import androidx.media3.exoplayer.dash.manifest.DashManifest;
@@ -34,12 +36,18 @@ import org.schabi.newpipe.extractor.services.youtube.dashmanifestcreators.Youtub
 import org.schabi.newpipe.extractor.stream.AudioStream;
 import org.schabi.newpipe.extractor.stream.AudioTrackType;
 import org.schabi.newpipe.extractor.stream.DeliveryMethod;
+import org.schabi.newpipe.extractor.stream.Stream;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
 import org.schabi.newpipe.extractor.stream.StreamType;
 import org.schabi.newpipe.extractor.stream.VideoStream;
 
 import java.io.ByteArrayInputStream;
+import java.io.EOFException;
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -48,6 +56,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ExecutionException;
@@ -63,7 +72,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * сгенерированный DASH-манифест (как в NewPipe), HLS — запасной вариант и для эфиров.
  * Детские видео NewPipe не получает — для них {@link #kids} (HLS от клиента YouTube Kids).
  */
+@OptIn(markerClass = UnstableApi.class)
 final class Streams {
+    static final int BUFFER_BYTES = 20 * 1024 * 1024;
+    static final int MIN_BUFFER_MS = 45_000;
     private static final long TTL = 60 * 60 * 1000L; // ссылки YouTube живут ~6 ч
     private static final ThreadPoolExecutor EXEC = new ThreadPoolExecutor(2, 2, 20,
             TimeUnit.SECONDS, new LinkedBlockingQueue<>(), r -> {
@@ -128,11 +140,22 @@ final class Streams {
         }
     }
 
+    /** Повторяем только короткий сетевой сбой, в том числе обрыв при установке TLS. */
+    static boolean retryInfo(Throwable error, long elapsedMs) {
+        if (elapsedMs >= 15_000) return false;
+        for (Throwable c = error; c != null; c = c.getCause()) {
+            if (c instanceof SocketException || c instanceof SocketTimeoutException
+                    || c instanceof UnknownHostException || c instanceof EOFException) return true;
+            if (c instanceof InterruptedIOException || c.getCause() == c) return false;
+        }
+        return false;
+    }
+
     // ---------------- выбор дорожек ----------------
 
     static final class Choice {
         VideoStream video, muxed;
-        AudioStream audio;
+        AudioStream audio, aac;
         String hls = "", dash = "";
         boolean live;
         final TreeSet<Integer> heights = new TreeSet<>();
@@ -269,6 +292,14 @@ final class Streams {
         }
 
         if (c.video != null) {
+            decoders();
+            if (opusDecoder) {
+                AudioStream opus = matchingOpus(c.audio, si.getAudioStreams());
+                if (opus != null) {
+                    c.aac = c.audio;
+                    c.audio = opus;
+                }
+            }
             c.label = label(c.video);
         } else if (c.muxed != null) {
             c.label = height(c.muxed) + "p";
@@ -276,6 +307,56 @@ final class Streams {
             c.label = "HLS";
         }
         return c;
+    }
+
+    private static boolean sameSoundtrack(AudioStream a, AudioStream b) {
+        return a.getAudioTrackType() == b.getAudioTrackType()
+                && Objects.equals(a.getAudioTrackId(), b.getAudioTrackId())
+                && Objects.equals(a.getAudioLocale(), b.getAudioLocale());
+    }
+
+    /**
+     * Иногда недоступен один и тот же диапазон AAC на всех узлах. У Opus свой файл
+     * и индекс. Сохраняем исходную озвучку и не берём дорожку с меньшим битрейтом.
+     */
+    static AudioStream matchingOpus(AudioStream aac, List<AudioStream> tracks) {
+        if (aac.getItagItem() == null || aac.getCodec() == null || !aac.getCodec().startsWith("mp4a")) {
+            return null;
+        }
+        AudioStream best = null;
+        for (AudioStream a : tracks) {
+            if (a.getItagItem() == null || !a.isUrl() || !"opus".equals(a.getCodec())
+                    || a.getDeliveryMethod() != DeliveryMethod.PROGRESSIVE_HTTP
+                    || a.getAverageBitrate() < aac.getAverageBitrate()
+                    || !sameSoundtrack(a, aac)
+                    || a.getItagItem().getAudioChannels() < aac.getItagItem().getAudioChannels()) continue;
+            if (best == null || a.getAverageBitrate() > best.getAverageBitrate()) best = a;
+        }
+        return best;
+    }
+
+    /** Сначала пробуем другой кодек того же разрешения. Если он потребует больше
+     * трафика и в буфер не поместится обычный запас, ищем более лёгкую дорожку. */
+    static VideoStream alternative(Choice c, boolean hls) {
+        if (c.video == null || c.audio == null) return null;
+        String current = hls ? AVC : codecKey(c.video.getCodec());
+        int maxHeight = height(c.video);
+        double rate = mbps(c.video);
+        double bufferRate = BUFFER_BYTES * 8.0 / (1000 * MIN_BUFFER_MS);
+        VideoStream lower = null;
+        for (VideoStream v : c.videos) {
+            int h = height(v);
+            if (h > maxHeight) continue;
+            double candidate = mbps(v);
+            if (h == maxHeight) {
+                if (current.equals(codecKey(v.getCodec()))) continue;
+                if (rate > 0 && candidate > rate && candidate > bufferRate) continue;
+                return v;
+            }
+            if (candidate > 0 && candidate < rate && (lower == null || h > height(lower)
+                    || (h == height(lower) && candidate < mbps(lower)))) lower = v;
+        }
+        return lower;
     }
 
     private static boolean better(VideoStream a, VideoStream b, String pref) {
@@ -349,6 +430,7 @@ final class Streams {
 
     /** Аппаратные декодеры VP9 и AV1 этого ТВ (ищутся один раз). */
     private static Map<String, List<MediaCodecInfo.VideoCapabilities>> hw;
+    private static boolean opusDecoder;
 
     /** Есть ли у ТВ аппаратный декодер этого кодека. H.264 есть всегда. */
     static boolean hasDecoder(String key) {
@@ -387,8 +469,11 @@ final class Streams {
         Map<String, List<MediaCodecInfo.VideoCapabilities>> m = new HashMap<>();
         try {
             for (MediaCodecInfo i : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
-                if (i.isEncoder() || !hardware(i)) continue;
+                if (i.isEncoder()) continue;
+                boolean videoHw = hardware(i);
                 for (String type : i.getSupportedTypes()) {
+                    if ("audio/opus".equalsIgnoreCase(type)) opusDecoder = true;
+                    if (!videoHw) continue;
                     String key = "video/x-vnd.on2.vp9".equalsIgnoreCase(type) ? VP9
                             : "video/av01".equalsIgnoreCase(type) ? AV1 : null;
                     if (key == null) continue;
@@ -415,22 +500,70 @@ final class Streams {
 
     // ---------------- источники ExoPlayer ----------------
 
+    private static final int MEDIA_RETRIES = 17;
+
     /**
-     * Обрывы соединения (VPN/прокси, плохой Wi-Fi) — до 4 повторов с нарастающей паузой
-     * (недоступный сервер целиком обходит HostFailover, тут — короткие сбои).
-     * 403/404/410 — ссылка устарела, повтор не поможет: сразу ошибка, плеер возьмёт свежие ссылки.
+     * При запуске даём сети несколько коротких повторов. Во время просмотра не прерываем
+     * дозагрузку раньше времени: пока есть буфер, плеер может продолжать показ.
+     * Если даже свежая ссылка вернула 403/404/410, передаём ошибку плееру.
      */
-    private static final LoadErrorHandlingPolicy RETRY = new DefaultLoadErrorHandlingPolicy(4) {
+    static final LoadErrorHandlingPolicy RETRY = new DefaultLoadErrorHandlingPolicy(4) {
+        @Override
+        public int getMinimumLoadableRetryCount(int dataType) {
+            // Иначе при пустом буфере Media3 отдаст ошибку после четвёртого повтора,
+            // даже если getRetryDelayMsFor уже запланировал следующую попытку.
+            return dataType == C.DATA_TYPE_MEDIA ? MEDIA_RETRIES
+                    : super.getMinimumLoadableRetryCount(dataType);
+        }
+
+        @Override
+        public FallbackSelection getFallbackSelectionFor(FallbackOptions options, LoadErrorInfo info) {
+            // Сначала пробуем догрузить оборванный фрагмент. Если несколько попыток
+            // подряд не помогли, Media3 может взять тот же фрагмент HLS в другом
+            // качестве. При потере связи не перебираем все качества подряд.
+            int track = info.mediaLoadData.trackType;
+            boolean stalled = info.loadEventInfo.bytesLoaded == 0
+                    ? info.loadEventInfo.loadDurationMs >= 6000
+                    : info.errorCount >= 2 && info.loadEventInfo.loadDurationMs >= 12_000;
+            if (stalled && (info.exception instanceof HostFailover.AllHostsFailed
+                    || HostFailover.interruptedRead(info.exception))
+                    && info.mediaLoadData.dataType == C.DATA_TYPE_MEDIA
+                    && (track == C.TRACK_TYPE_VIDEO || track == C.TRACK_TYPE_DEFAULT)
+                    && options.numberOfExcludedTracks == 0
+                    && options.isFallbackAvailable(FALLBACK_TYPE_TRACK)) {
+                return new FallbackSelection(FALLBACK_TYPE_TRACK, 60_000);
+            }
+            return super.getFallbackSelectionFor(options, info);
+        }
+
         @Override
         public long getRetryDelayMsFor(LoadErrorInfo info) {
-            if (info.exception instanceof HttpDataSource.InvalidResponseCodeException) {
-                int code = ((HttpDataSource.InvalidResponseCodeException) info.exception).responseCode;
-                if (code == 403 || code == 404 || code == 410) return C.TIME_UNSET;
-            } else if (info.exception instanceof HttpDataSource.HttpDataSourceException
-                    && HostFailover.allDownRecently()) {
-                // ни один сервер из ссылки не ответил — повтор той же ссылки не поможет
-                return C.TIME_UNSET;
+            if (HostFailover.linkRejected(info.exception)) return C.TIME_UNSET;
+            HostFailover.AllHostsFailed failure = info.exception instanceof HostFailover.AllHostsFailed
+                    ? (HostFailover.AllHostsFailed) info.exception : null;
+            // Один и тот же фрагмент может то обрываться при чтении, то не открываться.
+            // У этих сбоев общий лимит, иначе пятый обрыв прекратит дозагрузку ещё до
+            // того, как закончится буфер.
+            boolean partial = info.loadEventInfo.bytesLoaded > 0
+                    && HostFailover.interruptedRead(info.exception);
+            if (info.mediaLoadData.dataType == C.DATA_TYPE_MEDIA && info.mediaLoadData.mediaStartTimeMs > 0
+                    && (partial || (failure != null && failure.hadMedia))) {
+                if (info.errorCount > MEDIA_RETRIES || info.loadEventInfo.loadDurationMs >= MIN_BUFFER_MS) {
+                    return C.TIME_UNSET;
+                }
+                return Math.min(600L * info.errorCount, 3000L);
             }
+            if (failure != null) {
+                // Пока другой поток получает данные, не сбрасываем уже загруженный буфер.
+                if (failure.recentlyWorked && info.errorCount == 1) return 400;
+                // Без Wi-Fi все узлы могут отказать мгновенно. Даём сети время вернуться
+                // (0,8 + 1,6 + 2,4 + 3,2 с), но не ждём заново после долгих таймаутов.
+                if (info.errorCount > 4 || info.loadEventInfo.loadDurationMs >= 8000) {
+                    return C.TIME_UNSET;
+                }
+                return 800L * info.errorCount;
+            }
+            if (info.errorCount > 4) return C.TIME_UNSET;
             long d = super.getRetryDelayMsFor(info);
             return d == C.TIME_UNSET ? d : Math.min(400L * info.errorCount, 2000L);
         }
@@ -438,25 +571,29 @@ final class Streams {
 
     private static final byte[] POST_BODY = {0x78, 0};
     private static final AtomicInteger RN = new AtomicInteger(1);
-    private static DataSource.Factory dashFactory, plainFactory;
+    private static DataSource.Factory plainFactory;
 
     /**
      * HTTP к googlevideo.com так же, как делает NewPipe: POST, правильный User-Agent для
      * клиента, выдавшего ссылку, и (для DASH) диапазон в параметре &range= вместо заголовка.
      */
-    private static DataSource.Factory factory(boolean dash) {
+    private static DataSource.Factory factory(HostFailover.Refresh refresh) {
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
                 .setUserAgent(null)
-                .setConnectTimeoutMs(15000)
-                .setReadTimeoutMs(20000)
+                // За время воспроизведения буфера должны успеть ответить несколько узлов.
+                .setConnectTimeoutMs(4000)
+                .setReadTimeoutMs(4500)
                 .setAllowCrossProtocolRedirects(true)
                 .setKeepPostFor302Redirects(true);
-        // HostFailover — переход на запасной видеосервер, если основной не отвечает
-        DataSource.Factory failover = () -> new HostFailover(http.createDataSource());
-        return new ResolvingDataSource.Factory(failover, spec -> {
+        return videoFactory(http, refresh);
+    }
+
+    static DataSource.Factory videoFactory(DataSource.Factory http, HostFailover.Refresh refresh) {
+        boolean dash = refresh != null;
+        DataSource.Factory resolved = new ResolvingDataSource.Factory(http, spec -> {
             Uri u = spec.uri;
             String host = u.getHost();
-            if (host == null || !host.endsWith("googlevideo.com")) return spec;
+            if (host == null || !host.endsWith(".googlevideo.com")) return spec;
             String url = u.toString();
             DataSpec.Builder b = spec.buildUpon();
             String path = u.getPath();
@@ -484,15 +621,12 @@ final class Streams {
                     .setHttpBody(POST_BODY)
                     .build();
         });
-    }
-
-    private static synchronized DataSource.Factory dash() {
-        if (dashFactory == null) dashFactory = factory(true);
-        return dashFactory;
+        // До переноса диапазона DASH в URL видны исходные позиция и длина фрагмента.
+        return () -> new HostFailover(resolved.createDataSource(), refresh);
     }
 
     private static synchronized DataSource.Factory plain() {
-        if (plainFactory == null) plainFactory = factory(false);
+        if (plainFactory == null) plainFactory = factory(null);
         return plainFactory;
     }
 
@@ -509,7 +643,7 @@ final class Streams {
                 .createMediaSource(MediaItem.fromUri(url));
     }
 
-    static MediaSource build(Choice c, long durationSec) throws Exception {
+    static MediaSource build(Choice c, long durationSec, String id) throws Exception {
         if (c.live) {
             if (!c.hls.isEmpty()) return hls(c.hls);
             if (!c.dash.isEmpty()) {
@@ -519,9 +653,9 @@ final class Streams {
             throw new IllegalStateException("Нет потока для эфира");
         }
         if (c.video != null && c.audio != null) {
-            return new MergingMediaSource(
-                    dashOf(c.video.getContent(), c.video.getItagItem(), durationSec),
-                    dashOf(c.audio.getContent(), c.audio.getItagItem(), durationSec));
+            DashLinks links = new DashLinks(id);
+            return new MergingMediaSource(dashOf(c.video, durationSec, links),
+                    dashOf(c.audio, durationSec, links));
         }
         if (c.muxed != null) {
             return progressive().createMediaSource(MediaItem.fromUri(c.muxed.getContent()));
@@ -530,15 +664,68 @@ final class Streams {
         throw new IllegalStateException("Нет доступных потоков");
     }
 
-    private static MediaSource dashOf(String url,
-                                      org.schabi.newpipe.extractor.services.youtube.ItagItem itag,
-                                      long durationSec) throws Exception {
+    private static MediaSource dashOf(Stream track, long durationSec, DashLinks links) throws Exception {
+        String url = track.getContent();
         String mpd = YoutubeProgressiveDashManifestCreator
-                .fromProgressiveStreamingUrl(url, itag, durationSec);
+                .fromProgressiveStreamingUrl(url, track.getItagItem(), durationSec);
         Uri uri = Uri.parse(url);
         DashManifest m = new DashManifestParser().parse(uri,
                 new ByteArrayInputStream(mpd.getBytes(StandardCharsets.UTF_8)));
-        return new DashMediaSource.Factory(dash()).setLoadErrorHandlingPolicy(RETRY)
+        return new DashMediaSource.Factory(factory(() -> links.refresh(track)))
+                .setLoadErrorHandlingPolicy(RETRY)
                 .createMediaSource(m, new MediaItem.Builder().setUri(uri).build());
+    }
+
+    /** Старый индекс DASH можно использовать только для того же файла и той же озвучки. */
+    static boolean sameDashFile(Stream original, Stream track) {
+        if (original instanceof AudioStream && (!(track instanceof AudioStream)
+                || !sameSoundtrack((AudioStream) original, (AudioStream) track))) return false;
+        ItagItem old = original.getItagItem(), it = track.getItagItem();
+        return old != null && it != null && it.id == old.id && track.isUrl()
+                && track.getDeliveryMethod() == DeliveryMethod.PROGRESSIVE_HTTP
+                && old.getContentLength() > 0 && it.getContentLength() == old.getContentLength()
+                && it.getLastModified() == old.getLastModified()
+                && it.getInitStart() == old.getInitStart() && it.getInitEnd() == old.getInitEnd()
+                && it.getIndexStart() == old.getIndexStart() && it.getIndexEnd() == old.getIndexEnd()
+                && Objects.equals(it.getCodec(), old.getCodec())
+                && Objects.equals(it.getAudioTrackId(), old.getAudioTrackId());
+    }
+
+    /** Один запрос к YouTube на обе дорожки. Ожидание только в потоке загрузчика Media3. */
+    private static final class DashLinks {
+        private final String id;
+        private FutureTask<StreamInfo> update;
+        private long started;
+
+        DashLinks(String id) { this.id = id; }
+
+        private synchronized FutureTask<StreamInfo> latest() {
+            long now = SystemClock.elapsedRealtime();
+            if (update == null || now - started >= 30_000) {
+                synchronized (Streams.class) {
+                    TASKS.remove(id);
+                    update = task(id);
+                }
+                started = now;
+            }
+            return update;
+        }
+
+        Uri refresh(Stream original) throws InterruptedIOException {
+            try {
+                StreamInfo info = latest().get(6, TimeUnit.SECONDS);
+                List<? extends Stream> tracks = original instanceof AudioStream
+                        ? info.getAudioStreams() : info.getVideoOnlyStreams();
+                for (Stream track : tracks) {
+                    if (sameDashFile(original, track)) return Uri.parse(track.getContent());
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException();
+            } catch (Exception ignored) {
+                // Обычное восстановление плеером с пересборкой манифеста остаётся доступным.
+            }
+            return null;
+        }
     }
 }
