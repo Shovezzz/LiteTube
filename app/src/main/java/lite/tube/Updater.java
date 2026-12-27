@@ -88,7 +88,7 @@ final class Updater {
                 .replaceAll("\\[([^\\]]*)\\]\\([^)]*\\)", "$1")
                 .trim();
         if (notes.length() > 1500) notes = notes.substring(0, 1500) + "…";
-        new AlertDialog.Builder(a, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        new AlertDialog.Builder(a)
                 .setTitle("Доступна LiteTube " + r.version + " (у вас " + cur + ")")
                 .setMessage(notes.isEmpty() ? "Новая версия на GitHub." : notes)
                 .setPositiveButton("Обновить", (d, w) -> download(a, r))
@@ -169,8 +169,7 @@ final class Updater {
 
     private static void download(Activity a, Release r) {
         final boolean[] cancelled = {false};
-        AlertDialog progress = new AlertDialog.Builder(a,
-                android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        AlertDialog progress = new AlertDialog.Builder(a)
                 .setTitle("Обновление до " + r.version)
                 .setMessage("Скачиваю…")
                 .setNegativeButton("Отмена", (d, w) -> cancelled[0] = true)

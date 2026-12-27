@@ -51,9 +51,9 @@ final class Thumbs {
     }
 
     static void load(ImageView iv, String url) {
-        // Та же картинка уже на месте (перерисовка списка после подгрузки страницы или
-        // возврата из плеера, когда кэш очищен) — не сбрасываем и не качаем заново.
-        if (url != null && url.equals(iv.getTag()) && iv.getDrawable() != null) return;
+        // Метка ставится до отправки задания. Прокрутка не должна ставить одну
+        // и ту же обложку в очередь на каждом кадре, пока идёт первый запрос.
+        if (url != null && url.equals(iv.getTag())) return;
         iv.setTag(url);
         if (url == null) {
             iv.setImageDrawable(null);
@@ -68,7 +68,12 @@ final class Thumbs {
         POOL.execute(() -> {
             if (!url.equals(iv.getTag())) return; // ячейку уже переиспользовали
             Bitmap bm = fetch(url, iv);
-            if (bm == null) return;
+            if (bm == null) {
+                App.ui.post(() -> {
+                    if (url.equals(iv.getTag()) && iv.getDrawable() == null) iv.setTag(null);
+                });
+                return;
+            }
             CACHE.put(url, bm);
             App.ui.post(() -> {
                 if (url.equals(iv.getTag())) iv.setImageBitmap(bm);

@@ -1,4 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LiteTube</string>
+    <string name="tab_home">Главная</string>
+    <string name="tab_subs">Подписки</string>
+    <string name="tab_search">Поиск</string>
+    <string name="tab_history">История</string>
+    <string name="tab_later">Смотреть позже</string>
+    <string name="tab_liked">Понравившиеся</string>
+    <string name="tab_playlists">Плейлисты</string>
+    <string name="tab_kids">Детям</string>
+    <string name="tab_settings">Настройки</string>
+    <string name="search_hint">Найти видео, канал или плейлист</string>
+    <string name="sign_in">Войти</string>
+    <string name="login_title">Вход в аккаунт</string>
+    <string name="login_open">На телефоне или компьютере откройте</string>
+    <string name="login_url" translatable="false">yt.be/activate</string>
+    <string name="login_enter">Войдите в Google и введите код с экрана телевизора.</string>
+    <string name="login_code">Код для входа</string>
+    <string name="login_placeholder" translatable="false">···</string>
+    <string name="login_request">Получаем код…</string>
+    <string name="login_cancel">Нажмите «Назад» для отмены</string>
+    <string name="login_until">Код действует до %1$s</string>
+    <string name="login_other_url">Код действует до %1$s\nДругой адрес — %2$s</string>
+    <string name="login_retry">Не удалось получить код. Повтор через 5 секунд…</string>
+    <string name="login_denied">Вход отклонён. Получаем новый код…</string>
+    <string name="login_wait">Нет связи. Продолжаем попытки входа…</string>
+    <string name="key_ok" translatable="false">OK</string>
+    <string name="key_seek" translatable="false">"◀  ▶"</string>
+    <string name="key_down" translatable="false">▼</string>
+    <string name="player_pause">Пауза</string>
+    <string name="player_seek">10 с</string>
+    <string name="player_menu">Меню</string>
+    <string name="player_resume">Продолжить</string>
 </resources>

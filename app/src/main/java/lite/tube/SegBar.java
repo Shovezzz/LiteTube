@@ -11,12 +11,14 @@ import java.util.List;
 
 /** Полоса прогресса с отметками сегментов SponsorBlock. */
 public final class SegBar extends View {
-    private final Paint paint = new Paint();
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final int accent;
     private long pos, buf, dur;
     private List<SponsorBlock.Segment> segs = Collections.emptyList();
 
     public SegBar(Context c, AttributeSet a) {
         super(c, a);
+        accent = c.getColor(R.color.accent);
     }
 
     void setSegments(List<SponsorBlock.Segment> s) {
@@ -33,6 +35,7 @@ public final class SegBar extends View {
     }
 
     void setProgress(long pos, long buf, long dur) {
+        if (this.pos == pos && this.buf == buf && this.dur == dur) return;
         this.pos = pos;
         this.buf = buf;
         this.dur = dur;
@@ -41,32 +44,42 @@ public final class SegBar extends View {
 
     @Override
     protected void onDraw(Canvas c) {
-        int w = getWidth(), h = getHeight();
-        paint.setColor(0x44FFFFFF);
-        c.drawRect(0, 0, w, h, paint);
-        if (dur <= 0) return;
+        float radius = getHeight() / 2f, half = radius * 0.36f;
+        float top = radius - half, bottom = radius + half;
+        float w = getWidth() - 2 * radius;
+        if (w <= 0) return;
+        c.save();
+        c.translate(radius, 0);
+        paint.setColor(0x50FFFFFF);
+        c.drawRoundRect(0, top, w, bottom, half, half, paint);
+        if (dur <= 0) {
+            c.restore();
+            return;
+        }
         paint.setColor(0x77FFFFFF);
-        c.drawRect(0, 0, x(buf, w), h, paint);
-        paint.setColor(0xFFE53935);
-        c.drawRect(0, 0, x(pos, w), h, paint);
+        c.drawRoundRect(0, top, x(buf, w), bottom, half, half, paint);
+        paint.setColor(accent);
+        c.drawRoundRect(0, top, x(pos, w), bottom, half, half, paint);
         for (SponsorBlock.Segment s : segs) {
             paint.setColor(s.color);
-            c.drawRect(x(s.start, w), 0, Math.max(x(s.end, w), x(s.start, w) + 2), h, paint);
+            float start = x(s.start, w);
+            c.drawRect(start, top, Math.min(w, Math.max(x(s.end, w), start + 2)), bottom, paint);
         }
         if (chapters.length > 1) {
             paint.setColor(0xFF000000);
             for (long t : chapters) {
                 if (t <= 0) continue;
                 float cx = x(t, w);
-                c.drawRect(cx - 1.5f, 0, cx + 1.5f, h, paint);
+                c.drawRect(cx - half * 0.55f, top, cx + half * 0.55f, bottom, paint);
             }
         }
-        paint.setColor(0xFFFFFFFF);
         float px = x(pos, w);
-        c.drawRect(px - 2, -h, px + 2, h * 2, paint);
+        paint.setColor(0xFFFFFFFF);
+        c.drawCircle(px, radius, radius * 0.9f, paint);
+        c.restore();
     }
 
-    private float x(long t, int w) {
+    private float x(long t, float w) {
         return Math.max(0, Math.min(w, (float) t / dur * w));
     }
 }

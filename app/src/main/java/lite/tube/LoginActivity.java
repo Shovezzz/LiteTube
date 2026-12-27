@@ -5,14 +5,13 @@ import android.os.Bundle;
 import android.widget.TextView;
 
 public final class LoginActivity extends Activity {
-    private TextView url, code, status;
+    private TextView code, status;
     private volatile boolean alive = true;
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         setContentView(R.layout.activity_login);
-        url = findViewById(R.id.url);
         code = findViewById(R.id.code);
         status = findViewById(R.id.status);
         Thread t = new Thread(this::flow, "login");
@@ -39,17 +38,21 @@ public final class LoginActivity extends Activity {
             try {
                 d = Auth.requestCode();
             } catch (Exception e) {
-                ui(() -> status.setText("Не удалось получить код: " + e.getMessage()
-                        + "\nПовтор через 5 секунд…"));
+                ui(() -> {
+                    code.setText(R.string.login_placeholder);
+                    status.setText(R.string.login_retry);
+                });
                 if (!sleep(5000)) return;
                 continue;
             }
             final String host = d.url.replaceFirst("^https?://(www\\.)?", "");
             ui(() -> {
                 code.setText(d.user);
-                url.setText("yt.be/activate");
-                status.setText("Или: " + host + "\nЖдём подтверждения… Код действует 30 минут. "
-                        + "«Назад» — отмена.");
+                String until = android.text.format.DateFormat.getTimeFormat(this)
+                        .format(new java.util.Date(d.expiresAt));
+                status.setText(host.isEmpty() || host.equals(getString(R.string.login_url))
+                        ? getString(R.string.login_until, until)
+                        : getString(R.string.login_other_url, until, host));
             });
             while (alive && System.currentTimeMillis() < d.expiresAt) {
                 if (!sleep(d.interval * 1000L)) return;
@@ -66,13 +69,17 @@ public final class LoginActivity extends Activity {
                 } catch (Exception e) {
                     String m = e.getMessage();
                     if ("access_denied".equals(m)) {
-                        ui(() -> status.setText("Вход отклонён. Получаем новый код…"));
+                        ui(() -> status.setText(R.string.login_denied));
                         if (!sleep(3000)) return;
                         break;
                     }
-                    ui(() -> status.setText("Сеть: " + m + "\nПродолжаем ждать…"));
+                    ui(() -> status.setText(R.string.login_wait));
                 }
             }
+            ui(() -> {
+                code.setText(R.string.login_placeholder);
+                status.setText(R.string.login_request);
+            });
         }
     }
 

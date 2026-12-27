@@ -40,6 +40,7 @@
 
         <activity
             android:name=".PlayerActivity"
+            android:theme="@style/PlayerTheme"
             android:exported="false"
             android:screenOrientation="landscape"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode" />

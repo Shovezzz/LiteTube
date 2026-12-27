@@ -65,10 +65,12 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     private ExoPlayer player;
     private AspectFrame frame;
     private View osd, spinner;
-    private TextView title, time, info, toast, error;
+    private TextView title, time, remaining, chapter, playHint, info, toast, error;
     private SegBar bar;
     private TextView subView, meta, clock;
     private java.text.DateFormat timeFmt;
+    private long shownSecond = -1, shownMinute = -1;
+    private final Date clockTime = new Date();
 
     /** Субтитры: дорожки этого видео, выбранная и уже разобранная. */
     private List<Subs.Track> subTracks = Collections.emptyList();
@@ -159,6 +161,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         spinner = findViewById(R.id.spinner);
         title = findViewById(R.id.title);
         time = findViewById(R.id.time);
+        remaining = findViewById(R.id.remaining);
+        chapter = findViewById(R.id.chapter);
+        playHint = findViewById(R.id.play_hint);
         info = findViewById(R.id.info);
         toast = findViewById(R.id.toast);
         error = findViewById(R.id.error);
@@ -347,6 +352,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         // После последнего повтора разрешаем штатный таймер сна телевизора.
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         spinner.setVisibility(View.GONE);
+        osd.setVisibility(View.GONE);
         error.setText(msg + "\n\nOK — попробовать ещё раз   •   Назад — к списку"
                 + (queue != null && !queue.isEmpty() ? "   •   ⏭ — следующее видео" : ""));
         error.setVisibility(View.VISIBLE);
@@ -376,6 +382,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
 
     @Override
     public void onPlaybackStateChanged(int state) {
+        shownSecond = -1;
         spinner.setVisibility(state == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
         if (state == Player.STATE_READY) {
             if (resumedAt > 0 && !resumeHinted) {
@@ -607,6 +614,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     // ---------------- экранное меню ----------------
 
     private void showOsd(boolean autoHide) {
+        shownSecond = -1;
         updateOsd();
         osd.setVisibility(View.VISIBLE);
         App.ui.removeCallbacks(hideOsd);
@@ -622,33 +630,43 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         long pos = player.getCurrentPosition(), dur = player.getDuration();
         if (dur == C.TIME_UNSET) dur = 0;
         bar.setProgress(pos, player.getBufferedPosition(), dur);
-        StringBuilder t = new StringBuilder(fmt(pos));
-        boolean live = choice != null && choice.live;
-        if (dur > 0 && !live) {
-            t.append(" / ").append(fmt(dur));
-            // сколько осталось и во сколько закончится — с учётом скорости
-            float sp = player.getPlaybackParameters().speed;
-            long left = (long) ((dur - pos) / (sp > 0 ? sp : 1f));
-            t.append("    −").append(fmt(dur - pos)).append(" · до ")
-                    .append(timeFmt.format(new Date(System.currentTimeMillis() + left)));
-        } else if (live) {
-            t.append("   ● эфир");
+        long now = System.currentTimeMillis();
+        // Полоса обновляется плавно, но новые строки нужны лишь при смене секунды.
+        if (shownSecond == pos / 1000 && shownMinute == now / 60000) return;
+        if (shownMinute != now / 60000) {
+            shownMinute = now / 60000;
+            clockTime.setTime(now);
+            clock.setText(timeFmt.format(clockTime));
         }
-        if (!player.getPlayWhenReady()) t.append("    ❚❚ пауза");
+        shownSecond = pos / 1000;
+        boolean paused = !player.getPlayWhenReady();
+        String hint = getString(paused ? R.string.player_resume : R.string.player_pause);
+        if (!hint.contentEquals(playHint.getText())) playHint.setText(hint);
+        boolean live = choice != null && choice.live;
+        String right = paused ? getString(R.string.player_pause) : "";
+        if (dur > 0 && !live) {
+            time.setText(fmt(pos) + " / " + fmt(dur));
+            float sp = player.getPlaybackParameters().speed;
+            long left = (long) (Math.max(0, dur - pos) / (sp > 0 ? sp : 1f));
+            clockTime.setTime(now + left);
+            right = "−" + fmt(left) + "   ·   " + (paused ? right : "до " + timeFmt.format(clockTime));
+        } else {
+            time.setText(live ? "●  В эфире" : fmt(pos));
+        }
+        remaining.setText(right);
         int ch = chapterIndex(pos);
-        if (ch >= 0) t.append("    ").append(chapterName[ch]);
-        time.setText(t);
-        String now = timeFmt.format(new Date());
-        if (!now.contentEquals(clock.getText())) clock.setText(now);
+        String name = ch >= 0 ? chapterName[ch] : "";
+        if (!name.contentEquals(chapter.getText())) chapter.setText(name);
     }
 
     private void updateInfo() {
         if (player == null) return;
+        shownSecond = -1;
         StringBuilder sb = new StringBuilder();
         if (choice != null) sb.append(useHls ? "HLS ≤" + maxHeight + "p" : choice.label);
         float sp = player.getPlaybackParameters().speed;
         if (sp != 1f) sb.append(" • ").append(speedName(sp));
-        if (!segs.isEmpty()) sb.append(" • SponsorBlock: ").append(segs.size());
+        if (!segs.isEmpty()) sb.append(" • SponsorBlock ").append(segs.size());
         if (subTrack != null) sb.append(" • СС");
         if (player.getRepeatMode() == Player.REPEAT_MODE_ONE) sb.append(" • ↻");
         if (sleepAt > 0 || sleepAfterThis) sb.append(" • ☾");
@@ -656,9 +674,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     }
 
     private static String fmt(long ms) {
-        long s = ms / 1000;
-        return s >= 3600 ? String.format(Locale.ROOT, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
-                : String.format(Locale.ROOT, "%d:%02d", s / 60, s % 60);
+        return App.duration(ms);
     }
 
     private void seekBy(long delta) {
@@ -689,7 +705,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
             case KeyEvent.KEYCODE_HEADSETHOOK:
                 if (e.getRepeatCount() == 0) {
-                    if (player.isPlaying()) player.pause();
+                    if (player.getPlayWhenReady()) player.pause();
                     else player.play();
                     showOsd(true);
                 }
@@ -728,7 +744,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     }
 
     private AlertDialog.Builder dialog() {
-        return new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert);
+        return new AlertDialog.Builder(this);
     }
 
     private void showMenu() {
@@ -789,7 +805,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         });
         names.add("Таймер сна: " + sleepState());
         acts.add(this::sleepMenu);
-        dialog().setItems(names.toArray(new String[0]), (d, w) -> acts.get(w).run()).show();
+        dialog().setTitle("Воспроизведение")
+                .setItems(names.toArray(new String[0]), (d, w) -> acts.get(w).run()).show();
     }
 
     /** Перейти на канал автора: плеер закрывается, канал открывается в списке («Назад» — обратно). */
@@ -980,7 +997,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             if (si.getUploadDate() != null) {
                 return si.getUploadDate().offsetDateTime().toLocalDate().format(
                         java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy",
-                                Locale.forLanguageTag(App.lang())));
+                                Locale.forLanguageTag("ru")));
             }
         } catch (Exception ignored) {
         }
@@ -1058,7 +1075,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         }
         // полоса прогресса на экране — субтитры над ней
         float ty = osd.getVisibility() == View.VISIBLE
-                ? Math.min(0, -(osd.getHeight() - dp(102))) : 0;
+                ? Math.min(0, -(osd.getHeight() - osd.getPaddingTop() - dp(30))) : 0;
         if (subView.getTranslationY() != ty) subView.setTranslationY(ty);
     }
 

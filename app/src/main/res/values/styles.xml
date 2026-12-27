@@ -1,45 +1,92 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="AppTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
-        <item name="android:windowBackground">@android:color/black</item>
-        <item name="android:colorAccent">#FFE53935</item>
+        <item name="android:windowBackground">@color/screen</item>
+        <item name="android:colorAccent">@color/accent</item>
         <item name="android:windowAnimationStyle">@null</item>
         <item name="android:windowContentOverlay">@null</item>
+        <item name="android:alertDialogTheme">@style/LiteDialog</item>
+    </style>
+
+    <style name="PlayerTheme" parent="AppTheme">
+        <item name="android:windowBackground">@android:color/black</item>
     </style>
 
     <style name="SettingsTheme" parent="@android:style/Theme.Material">
-        <item name="android:colorAccent">#FFE53935</item>
-        <item name="android:windowBackground">#FF101010</item>
+        <item name="android:colorAccent">@color/accent_text</item>
+        <item name="android:windowBackground">@color/screen</item>
+        <item name="android:colorPrimary">@color/rail</item>
+        <item name="android:alertDialogTheme">@style/LiteDialog</item>
+        <item name="android:colorControlHighlight">#48556578</item>
+    </style>
+
+    <style name="LiteDialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">@color/accent_text</item>
+        <item name="android:colorControlHighlight">#CA626F88</item>
+        <item name="android:listViewStyle">@style/DialogList</item>
+        <item name="android:colorBackground">@color/surface</item>
+        <item name="android:windowBackground">@drawable/dialog_bg</item>
+        <item name="android:textColorPrimary">@color/ink</item>
+        <item name="android:textColorSecondary">@color/muted</item>
+        <item name="android:windowElevation">0dp</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:backgroundDimAmount">0.58</item>
+    </style>
+
+    <style name="DialogList" parent="@android:style/Widget.Material.ListView">
+        <item name="android:listSelector">@drawable/list_focus</item>
     </style>
 
     <style name="MenuItem">
         <item name="android:layout_width">match_parent</item>
-        <item name="android:layout_height">wrap_content</item>
-        <item name="android:paddingLeft">18dp</item>
-        <item name="android:paddingRight">12dp</item>
-        <item name="android:paddingTop">8dp</item>
-        <item name="android:paddingBottom">8dp</item>
+        <item name="android:layout_height">@dimen/menu_height</item>
+        <item name="android:paddingLeft">12dp</item>
+        <item name="android:paddingRight">7dp</item>
         <item name="android:layout_marginBottom">2dp</item>
-        <item name="android:textSize">17sp</item>
+        <item name="android:drawablePadding">11dp</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:textSize">16sp</item>
         <item name="android:textColor">@color/menu_text</item>
         <item name="android:focusable">true</item>
         <item name="android:clickable">true</item>
         <item name="android:background">@drawable/menu_item_bg</item>
         <item name="android:singleLine">true</item>
+        <item name="android:ellipsize">end</item>
+    </style>
+    <style name="RemoteKey">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:background">@drawable/key_bg</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:paddingHorizontal">7dp</item>
+        <item name="android:paddingVertical">3dp</item>
+        <item name="android:textColor">@color/ink</item>
+        <item name="android:textSize">13sp</item>
+    </style>
+    <style name="RemoteHint">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginLeft">7dp</item>
+        <item name="android:layout_marginRight">20dp</item>
+        <item name="android:textColor">#E1E6EF</item>
+        <item name="android:textSize">14sp</item>
     </style>
     <style name="Chip">
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">38dp</item>
+        <item name="android:maxWidth">300dp</item>
         <item name="android:layout_marginRight">8dp</item>
-        <item name="android:paddingLeft">16dp</item>
-        <item name="android:paddingRight">16dp</item>
-        <item name="android:paddingTop">7dp</item>
-        <item name="android:paddingBottom">7dp</item>
-        <item name="android:textSize">16sp</item>
+        <item name="android:paddingLeft">15dp</item>
+        <item name="android:paddingRight">15dp</item>
+        <item name="android:drawablePadding">8dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:textSize">15sp</item>
         <item name="android:textColor">@color/menu_text</item>
         <item name="android:background">@drawable/chip_bg</item>
         <item name="android:focusable">true</item>
         <item name="android:clickable">true</item>
         <item name="android:singleLine">true</item>
+        <item name="android:ellipsize">end</item>
     </style>
 </resources>

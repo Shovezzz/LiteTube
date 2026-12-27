@@ -94,6 +94,7 @@ public final class ShelfList extends ListView {
 
     /** Ряд (прямой потомок списка), в котором лежит view; null — уже не в списке. */
     private View directChild(View v) {
+        if (v == null) return null;
         View cur = v;
         for (ViewParent p = v.getParent(); p != null; p = p.getParent()) {
             if (p == this) return cur;

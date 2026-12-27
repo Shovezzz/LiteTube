@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="screen">#111319</color>
+    <color name="rail">#0B0D12</color>
+    <color name="surface">#20242E</color>
+    <color name="line">#2A2F3A</color>
+    <color name="ink">#F5F7FB</color>
+    <color name="muted">#ADB6C6</color>
+    <color name="accent">#FF4054</color>
+    <color name="accent_text">#FF6979</color>
+    <color name="active">#3C202A</color>
+    <color name="focus">#F5F7FC</color>
+    <color name="on_focus">#11141B</color>
+    <color name="on_focus_secondary">#445064</color>
+</resources>

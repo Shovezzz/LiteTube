@@ -72,7 +72,7 @@ final class PlaylistUi {
                     names[i] = (o.contains ? "✓  " : "     ") + o.title;
                 }
                 names[fo.size()] = "＋  Новый плейлист…";
-                new AlertDialog.Builder(a, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                new AlertDialog.Builder(a)
                         .setTitle("Плейлист для «" + title + "»")
                         .setItems(names, (d, w) -> {
                             if (w == fo.size()) {
@@ -92,7 +92,7 @@ final class PlaylistUi {
         name.setSingleLine(true);
         name.setHint("Название плейлиста");
         name.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        AlertDialog d = new AlertDialog.Builder(a, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        AlertDialog d = new AlertDialog.Builder(a)
                 .setTitle("Новый плейлист (приватный)")
                 .setView(name)
                 .setPositiveButton("Создать", (dlg, w) -> createPlaylist(a, name.getText().toString(), videoId))

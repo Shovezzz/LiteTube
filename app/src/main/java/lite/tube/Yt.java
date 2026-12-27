@@ -704,9 +704,7 @@ final class Yt {
         addMeta(meta, s.getTextualUploadDate());
         it.meta = meta.toString();
         long d = s.getDuration();
-        it.dur = d > 0 ? (d >= 3600 ? String.format(java.util.Locale.ROOT, "%d:%02d:%02d",
-                d / 3600, d / 60 % 60, d % 60) : String.format(java.util.Locale.ROOT, "%d:%02d",
-                d / 60, d % 60)) : "";
+        it.dur = d > 0 ? App.duration(d * 1000) : "";
         it.thumb = "https://i.ytimg.com/vi/" + it.id + "/mqdefault.jpg";
         return it;
     }

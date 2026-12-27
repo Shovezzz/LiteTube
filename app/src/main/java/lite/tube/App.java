@@ -45,6 +45,21 @@ public final class App extends Application {
         return c == null || c.length() != 2 ? "RU" : c.toUpperCase(Locale.ROOT);
     }
 
+    /** Одна и та же отметка времени на карточке, в плеере и в меню глав. */
+    static String duration(long ms) {
+        long seconds = Math.max(0, ms / 1000);
+        long minutes = seconds / 60;
+        StringBuilder text = new StringBuilder(9);
+        if (minutes >= 60) {
+            text.append(minutes / 60).append(':');
+            minutes %= 60;
+            if (minutes < 10) text.append('0');
+        }
+        text.append(minutes).append(':');
+        if (seconds % 60 < 10) text.append('0');
+        return text.append(seconds % 60).toString();
+    }
+
     // ---- настройки ----
     public static int maxHeight() {
         try {

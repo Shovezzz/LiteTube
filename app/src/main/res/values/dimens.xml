@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="rail_width">206dp</dimen>
+    <dimen name="feed_side">17dp</dimen>
+    <dimen name="card_inset">5dp</dimen>
+    <dimen name="card_gap">8dp</dimen>
+    <dimen name="menu_height">35dp</dimen>
+</resources>

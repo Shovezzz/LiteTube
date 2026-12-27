@@ -17,7 +17,12 @@ public final class SettingsActivity extends PreferenceActivity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        setTitle(R.string.tab_settings);
         addPreferencesFromResource(R.xml.prefs);
+        int side = Math.round(24 * getResources().getDisplayMetrics().density);
+        getListView().setPadding(side, 0, side, side / 2);
+        getListView().setSelector(R.drawable.list_focus);
+        getListView().setDivider(null);
 
         findPreference("account").setOnPreferenceClickListener(p -> {
             if (Auth.loggedIn()) {
@@ -154,9 +159,8 @@ public final class SettingsActivity extends PreferenceActivity {
     }
 
     private static String codecSummary(String key) {
-        return Streams.codecName(key) + " — если у видео есть такая дорожка нужного разрешения. "
-                + "У VP9 и AV1 битрейт обычно ниже: меньше трафика и меньше занимает буфер. "
-                + "Любую дорожку с битрейтом можно выбрать в плеере: ▼ → Качество";
+        return Streams.codecName(key) + " при наличии нужного разрешения. "
+                + "Для отдельного видео нажмите ▼ и выберите «Качество».";
     }
 
     private static String catsSummary(Set<String> s) {
